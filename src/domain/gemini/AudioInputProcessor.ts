@@ -1,5 +1,7 @@
 import type { AudioCapturePort } from '../../app/ports';
 import captureUrl from '../../worklets/capture.worklet?worker&url';
+import { useAudioStore } from '../../stores/useAudioStore';
+
 export interface AudioInputProcessorOptions {
   onAudioData?: (data: ArrayBuffer) => void;
   onVolumeChange?: (volume: number) => void;
@@ -21,16 +23,25 @@ export class AudioInputProcessor implements AudioCapturePort {
   private processed = 0;
   private streamEpoch = 0;
   private dspConfig: { highPassEnabled: boolean; highPassHz: number };
-  private hasSpoken = false;
-  private silenceStart = 0;
-  private readonly SILENCE_THRESHOLD_MS = 600;
-  private readonly SPEECH_VOLUME_THRESHOLD = 0.015;
+  private gain = 1.0;
 
   constructor(private readonly options: AudioInputProcessorOptions = {}) {
     this.dspConfig = {
       highPassEnabled: options.dspConfig?.highPassEnabled ?? true,
       highPassHz: options.dspConfig?.highPassHz ?? 80
     };
+    if (typeof window !== 'undefined') {
+      const storedMicVol = useAudioStore.getState().micVolume;
+      if (typeof storedMicVol === 'number' && storedMicVol > 0) {
+        this.gain = storedMicVol;
+      }
+    }
+  }
+
+  setGain(gain: number): void {
+    const clamped = Math.max(0.1, Math.min(3.0, gain));
+    this.gain = clamped;
+    this.node?.port.postMessage({ gain: clamped });
   }
 
   setDspConfig(config: { highPassEnabled?: boolean; highPassHz?: number }): void {
@@ -55,7 +66,38 @@ export class AudioInputProcessor implements AudioCapturePort {
     let context: AudioContext | null = null;
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const selectedDeviceId = typeof window !== 'undefined'
+        ? useAudioStore.getState().currentAudioDeviceId
+        : undefined;
+
+      const audioConstraints: MediaTrackConstraints = {
+        channelCount: 1,
+        sampleRate: { ideal: 16000 },
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      };
+
+      if (selectedDeviceId && selectedDeviceId !== 'default') {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              ...audioConstraints,
+              deviceId: { exact: selectedDeviceId }
+            }
+          });
+        } catch {
+          // Si la restricción exacta falló (desconexión o reasignación de puerto USB), intentar con ideal
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              ...audioConstraints,
+              deviceId: { ideal: selectedDeviceId }
+            }
+          });
+        }
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      }
       if (epoch !== this.generation) { stream.getTracks().forEach(track => track.stop()); return; }
       try {
         context = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' });
@@ -71,7 +113,8 @@ export class AudioInputProcessor implements AudioCapturePort {
         muted: this.isMuted,
         epoch: this.streamEpoch,
         highPassEnabled: this.dspConfig.highPassEnabled,
-        highPassHz: this.dspConfig.highPassHz
+        highPassHz: this.dspConfig.highPassHz,
+        gain: this.gain
       });
       this.node.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; volume: number; epoch: number }>) => {
         if (!this.isRecording || this.isMuted || epoch !== this.generation || event.data.epoch !== this.streamEpoch) return;
@@ -83,20 +126,9 @@ export class AudioInputProcessor implements AudioCapturePort {
           this.lastVolume = now;
         }
 
-        // Hybrid VAD utterance detection
-        if (volume >= this.SPEECH_VOLUME_THRESHOLD) {
-          this.hasSpoken = true;
-          this.silenceStart = 0;
-        } else if (this.hasSpoken) {
-          if (this.silenceStart === 0) {
-            this.silenceStart = now;
-          } else if (now - this.silenceStart >= this.SILENCE_THRESHOLD_MS) {
-            this.options.onStreamEnd?.();
-            this.hasSpoken = false;
-            this.silenceStart = 0;
-          }
-        }
-
+        // Continuous streaming to Gemini Live:
+        // Google's server-side neural VAD accurately detects speech beginnings and endings
+        // without false client-side sentence chopping or dropping quiet consonants.
         this.options.onAudioData?.(event.data.pcm);
       };
       this.source = context.createMediaStreamSource(stream);
@@ -113,16 +145,12 @@ export class AudioInputProcessor implements AudioCapturePort {
   mute(): void {
     if (!this.isMuted) this.options.onStreamEnd?.();
     this.isMuted = true;
-    this.hasSpoken = false;
-    this.silenceStart = 0;
     this.node?.port.postMessage({ muted: true, epoch: ++this.streamEpoch });
     this.options.onVolumeChange?.(0);
   }
   unmute(): void {
     this.node?.port.postMessage({ muted: false, epoch: ++this.streamEpoch });
     this.isMuted = false;
-    this.hasSpoken = false;
-    this.silenceStart = 0;
   }
   toggleMute(): boolean { if (this.isMuted) this.unmute(); else this.mute(); return this.isMuted; }
   async resumeContext(): Promise<void> { if (this.audioContext?.state === 'suspended') await this.audioContext.resume(); }
@@ -131,8 +159,6 @@ export class AudioInputProcessor implements AudioCapturePort {
     this.pending = null;
     if (this.isRecording && !this.isMuted) this.options.onStreamEnd?.();
     this.isRecording = false;
-    this.hasSpoken = false;
-    this.silenceStart = 0;
     if (this.node) { this.node.port.onmessage = null; this.node.port.close(); this.node.disconnect(); this.node = null; }
     this.source?.disconnect(); this.source = null; this.muteNode?.disconnect(); this.muteNode = null;
     this.mediaStream?.getTracks().forEach(track => track.stop()); this.mediaStream = null;

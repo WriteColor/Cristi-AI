@@ -33,54 +33,7 @@ export interface ModelOverview {
 }
 
 export const AI_MODELS_REGISTRY: Record<string, ModelDefinition> = {
-  // 1. Face Detection & Recognition Models (Face-API)
-  tiny_face_detector: {
-    id: 'tiny_face_detector',
-    name: 'Tiny Face Detector (WebGL)',
-    category: 'vision',
-    manifestFile: '/models/tiny_face_detector_model-weights_manifest.json',
-    weightsFile: '/models/tiny_face_detector_model.bin',
-    expectedSizeBytes: 193321,
-    required: true
-  },
-  face_landmark_68_tiny: {
-    id: 'face_landmark_68_tiny',
-    name: 'Face Landmark 68 Tiny Net',
-    category: 'vision',
-    manifestFile: '/models/face_landmark_68_tiny_model-weights_manifest.json',
-    weightsFile: '/models/face_landmark_68_tiny_model.bin',
-    expectedSizeBytes: 77224,
-    required: true
-  },
-  face_recognition: {
-    id: 'face_recognition',
-    name: '128D Face Recognition Descriptor Net',
-    category: 'vision',
-    manifestFile: '/models/face_recognition_model-weights_manifest.json',
-    weightsFile: '/models/face_recognition_model.bin',
-    expectedSizeBytes: 6444032,
-    required: true
-  },
-  face_expression: {
-    id: 'face_expression',
-    name: 'Facial Emotion & Expression Net',
-    category: 'vision',
-    manifestFile: '/models/face_expression_model-weights_manifest.json',
-    weightsFile: '/models/face_expression_model.bin',
-    expectedSizeBytes: 329468,
-    required: true
-  },
-  ssd_mobilenetv1: {
-    id: 'ssd_mobilenetv1',
-    name: 'SSD MobileNet V1 Object & Face Net',
-    category: 'vision',
-    manifestFile: '/models/ssd_mobilenetv1_model-weights_manifest.json',
-    weightsFile: '/models/ssd_mobilenetv1_model.bin',
-    expectedSizeBytes: 5616957,
-    required: false
-  },
-
-  // 2. Live2D Core Engine
+  // Live2D Core Engine
   live2d_cubism_core: {
     id: 'live2d_cubism_core',
     name: 'Live2D Cubism Core SDK 5.1',

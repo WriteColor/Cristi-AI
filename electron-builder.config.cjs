@@ -70,11 +70,10 @@ module.exports = {
     shortcutName: 'Cristi AI Companion'
   },
   asar: true,
-  // Native WASAPI loopback helper, CristiInput helper, and scripts must be unpacked outside ASAR
+  // Native CristiInput helper and scripts must be unpacked outside ASAR
   // so Windows CreateProcess / powershell can invoke the executable directly.
   asarUnpack: [
     'native/**/*',
-    'native/CristiWasapiLoopback.exe',
     'native/CristiInput.exe'
   ]
 };

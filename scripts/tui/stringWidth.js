@@ -83,11 +83,48 @@ export function truncate(str, maxWidth) {
   return result + '…';
 }
 
+export function wrapLine(str, maxWidth) {
+  if (getVisibleWidth(str) <= maxWidth) return [str];
+  const lines = [];
+  let curLine = '';
+  let curWidth = 0;
+  let activeAnsi = '';
+
+  const tokenRegex = new RegExp(`(?:${ANSI_REGEX.source})|([\\s\\S])`, 'gu');
+  let match;
+  while ((match = tokenRegex.exec(str)) !== null) {
+    const token = match[0];
+    if (match[1] === undefined) {
+      curLine += token;
+      if (token === '\x1b[0m') {
+        activeAnsi = '';
+      } else {
+        activeAnsi += token;
+      }
+    } else {
+      const w = getVisibleWidth(token);
+      if (curWidth + w > maxWidth) {
+        lines.push(curLine + '\x1b[0m');
+        curLine = (activeAnsi ? activeAnsi : '') + token;
+        curWidth = w;
+      } else {
+        curLine += token;
+        curWidth += w;
+      }
+    }
+  }
+  if (curLine) {
+    lines.push(curLine);
+  }
+  return lines.length > 0 ? lines : [''];
+}
+
 export default {
   stripAnsi,
   getVisibleWidth,
   padRight,
   padLeft,
   padCenter,
-  truncate
+  truncate,
+  wrapLine
 };

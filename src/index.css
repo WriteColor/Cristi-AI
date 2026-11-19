@@ -61,16 +61,8 @@
   .app-container.transparent-backdrop { @apply bg-transparent; }
 
   /* Ensure all UI overlays capture pointer events */
-  .hud-toast-viewport, .hud-top-bar, .hud-bottom-dock-wrapper, .cristi-widgets-viewport, .performance-hud-container, .camera-pip {
+  .hud-toast-viewport, .hud-top-bar, .hud-bottom-dock-wrapper, .performance-hud-container {
     @apply pointer-events-auto;
-  }
-
-  .screen-picker-overlay {
-    @apply fixed inset-0 z-99999 cursor-crosshair select-none bg-black/40;
-  }
-
-  .screen-overlay-fullscreen {
-    @apply fixed inset-0 pointer-events-none;
   }
 
   .live2d-hit-target {
@@ -114,29 +106,6 @@
   .hud-toast-dismiss { @apply absolute top-2 right-2 text-zinc-500 hover:text-white transition-colors bg-transparent border-0 p-1 cursor-pointer; }
   .hud-toast-progress { @apply absolute bottom-0 left-0 h-0.5 bg-current opacity-30 origin-left; }
 
-  /* --- DESKTOP WIDGETS --- */
-  .cristi-widgets-viewport {
-    @apply fixed top-4 right-4 flex flex-col gap-3 z-99;
-  }
-  .cristi-widget-card {
-    @apply relative flex items-center gap-3 p-3 bg-zinc-950/90 backdrop-blur-sm border border-zinc-800 shadow-xl min-w-62.5 transition-all duration-300;
-  }
-  .cristi-widget-card.done {
-    @apply opacity-50 grayscale;
-  }
-  .cristi-widget-icon-box { @apply p-2 bg-zinc-900 border border-zinc-800; }
-  .cristi-widget-info { @apply flex flex-col flex-1 gap-0.5; }
-  .cristi-widget-header { @apply flex justify-between items-center; }
-  .cristi-widget-title { @apply font-bold text-xs uppercase text-white; }
-  .cristi-widget-badge { @apply px-1.5 py-0.5 bg-zinc-800 text-[9px] font-bold text-zinc-300; }
-  .cristi-widget-desc { @apply text-[11px] text-zinc-400; }
-  .cristi-widget-progress-bg { @apply w-full h-1 bg-zinc-800 mt-1; }
-  .cristi-widget-progress-fill { @apply h-full bg-white transition-all duration-300; }
-  .cristi-widget-actions { @apply flex items-center gap-1.5 ml-2 relative z-20 pointer-events-auto; }
-  .cristi-widget-action-btn { @apply p-1.5 rounded bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-white transition-all cursor-pointer pointer-events-auto border border-zinc-700/60 flex items-center justify-center min-w-6.5 min-h-6.5 active:scale-95; }
-  .cristi-widget-action-btn.dismiss:hover { @apply bg-rose-950/80 text-rose-300 border-rose-500/80; }
-  .cristi-widget-action-btn.check:hover { @apply bg-emerald-950/80 text-emerald-300 border-emerald-500/80; }
-
   /* --- PERFORMANCE HUD --- */
   .performance-hud-container { @apply fixed top-4 left-4 z-99 pointer-events-auto; }
   .perf-hud-glass-panel { @apply relative bg-zinc-950/90 backdrop-blur-md border border-zinc-800 p-3 shadow-xl min-w-55 font-mono; }
@@ -150,20 +119,6 @@
   .perf-value { @apply text-[10px] text-zinc-100 font-bold; }
   .perf-value.warning { @apply text-amber-400; }
   .perf-value.critical { @apply text-rose-500 animate-pulse; }
-
-  /* --- CAMERA PREVIEW --- */
-  .camera-pip { @apply fixed top-4 left-4 z-98 w-64 h-48 bg-zinc-950 border border-zinc-800 shadow-xl overflow-hidden pointer-events-auto transition-all duration-300; }
-  .camera-pip.expanded { @apply w-80 h-60; }
-  .camera-pip.with-manager { @apply top-25; }
-  .camera-video-feed { @apply absolute inset-0 w-full h-full object-cover; }
-  .camera-hud-canvas { @apply absolute inset-0 w-full h-full pointer-events-none; }
-  .camera-header-bar { @apply absolute top-0 left-0 right-0 p-2 flex justify-between items-center bg-linear-to-b from-black/80 to-transparent; }
-  .camera-status-pill { @apply px-2 py-0.5 flex items-center gap-1.5 text-[9px] font-bold uppercase rounded-none; }
-  .camera-rec-dot { @apply w-1.5 h-1.5 rounded-full bg-current animate-pulse; }
-  
-  
-  /* --- SCREEN REGION OVERLAY --- */
-  .cristi-screen-overlay-canvas { @apply absolute inset-0 w-full h-full pointer-events-none z-100; }
   
   /* Fallbacks for HUD */
   .hud-dock { @apply flex flex-row items-center gap-1 bg-zinc-950 border border-zinc-800 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.8)]; }

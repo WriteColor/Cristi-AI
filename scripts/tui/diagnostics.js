@@ -40,30 +40,8 @@ export async function runFullDiagnostics() {
     details: modelsOk ? '2/2 modelos oficiales listos' : 'Modelos faltantes en public/models/live2d'
   });
 
-  // 4. Modelos de Visión y Redes Neuronales
-  const faceApiManifest = path.join(ROOT_DIR, 'public', 'models', 'face_landmark_68_model-weights_manifest.json');
-  const visionOk = fs.existsSync(faceApiManifest);
-  items.push({
-    id: 'ai_models',
-    name: 'Pesos IA (Face-API / Visión)',
-    status: visionOk ? 'OK' : 'WARN',
-    details: visionOk ? 'Pesos neuronales disponibles' : 'Pesos neuronales no encontrados'
-  });
-
-  // 5. Helper Nativo WASAPI (Windows)
+  // 4. Helper Nativo Entrada Windows (CristiInput)
   const isWindows = process.platform === 'win32';
-  const wasapiExe = path.join(ROOT_DIR, 'native', 'CristiWasapiLoopback.exe');
-  const wasapiOk = fs.existsSync(wasapiExe);
-  items.push({
-    id: 'wasapi',
-    name: 'Loopback Audio WASAPI Nativo',
-    status: !isWindows ? 'OK' : (wasapiOk ? 'OK' : 'WARN'),
-    details: !isWindows
-      ? 'No requerido en plataformas no-Windows'
-      : (wasapiOk ? 'native/CristiWasapiLoopback.exe compilado' : 'Requiere compilación con csc.exe')
-  });
-
-  // 6. Helper Nativo Entrada Windows (CristiInput)
   const inputExe = path.join(ROOT_DIR, 'native', 'CristiInput.exe');
   const inputOk = fs.existsSync(inputExe);
   items.push({
@@ -75,8 +53,8 @@ export async function runFullDiagnostics() {
       : (inputOk ? 'native/CristiInput.exe compilado' : 'Requiere compilación con csc.exe')
   });
 
-  // 7. Archivos de Configuración Modulares (config/*.json)
-  const configFiles = ['app.json', 'avatars.json', 'mcp.json', 'models.json', 'prompts.json', 'spotify.json', 'voices.json'];
+  // 5. Archivos de Configuración Modulares (config/*.json)
+  const configFiles = ['app.json', 'avatars.json', 'models.json', 'prompts.json', 'spotify.json', 'voices.json'];
   let missingConfigs = 0;
   for (const file of configFiles) {
     const p = path.join(ROOT_DIR, 'config', file);
@@ -86,23 +64,18 @@ export async function runFullDiagnostics() {
     id: 'configs',
     name: 'Configuraciones Modulares (config/)',
     status: missingConfigs === 0 ? 'OK' : 'FAIL',
-    details: missingConfigs === 0 ? '7/7 archivos JSON verificados' : `${missingConfigs} archivo(s) faltantes`
+    details: missingConfigs === 0 ? '6/6 archivos JSON verificados' : `${missingConfigs} archivo(s) faltantes`
   });
 
-  // 7. Spotify MCP Server
-  const spotifyConfigFile = path.join(ROOT_DIR, 'config', 'spotify.json');
-  let spotifyConfigured = false;
-  if (fs.existsSync(spotifyConfigFile)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(spotifyConfigFile, 'utf8'));
-      spotifyConfigured = Boolean(cfg.clientId && cfg.clientSecret);
-    } catch (_) {}
-  }
+  // 6. Procesos Compilados de Electron
+  const electronMain = path.join(ROOT_DIR, 'electron', 'dist', 'main.cjs');
+  const electronPreload = path.join(ROOT_DIR, 'electron', 'dist', 'main.preload.cjs');
+  const electronOk = fs.existsSync(electronMain) && fs.existsSync(electronPreload);
   items.push({
-    id: 'spotify_mcp',
-    name: 'Spotify MCP Integration',
-    status: spotifyConfigured ? 'OK' : 'WARN',
-    details: spotifyConfigured ? 'Credenciales configuradas' : 'Requiere Client ID & Secret en settings'
+    id: 'electron_build',
+    name: 'Procesos de Electron',
+    status: electronOk ? 'OK' : 'WARN',
+    details: electronOk ? 'electron/dist/main.cjs y preloads listos' : 'Pendiente de compilación (usa Opción 2)'
   });
 
   return {

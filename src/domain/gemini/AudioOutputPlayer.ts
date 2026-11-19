@@ -28,6 +28,7 @@ export class AudioOutputPlayer implements AudioPlaybackPort {
   private decodeChain: Promise<void> = Promise.resolve();
   private unsubscribe: (() => void) | null;
   private options: AudioOutputPlayerOptions;
+  private currentSinkId = 'default';
   constructor(options: AudioOutputPlayerOptions = {}) {
     this.options = options;
     this.unsubscribe = eventBus.on(EVENTS.AUDIO_ANALYSIS, (metrics: { volume: number; mouthOpen: number }) => {
@@ -35,24 +36,44 @@ export class AudioOutputPlayer implements AudioPlaybackPort {
     });
   }
   get isTurnComplete(): boolean { return this.playout.turnComplete; }
-  beginGeneration(): void { this.playout.begin(); }
+  beginGeneration(): void {
+    this.playout.begin();
+    this.nextScheduleTime = 0;
+  }
+  setVolume(volumePercent: number): void {
+    const clamped = Math.max(0, Math.min(100, volumePercent));
+    const gain = clamped / 100;
+    if (this.gainNode && this.audioContext) {
+      this.gainNode.gain.setValueAtTime(gain, this.audioContext.currentTime);
+    }
+  }
+  async setSinkId(deviceId: string): Promise<void> {
+    this.currentSinkId = deviceId || 'default';
+    if (!this.audioContext) return;
+    if (typeof (this.audioContext as any).setSinkId === 'function') {
+      try {
+        await (this.audioContext as any).setSinkId(this.currentSinkId === 'default' ? '' : this.currentSinkId);
+      } catch (err) {
+        logger.warn('AUDIO', 'Error al cambiar dispositivo de salida (setSinkId):', err);
+      }
+    }
+  }
   initContext(): void {
     if (this.destroyed || this.audioContext) return;
     this.audioContext = new AudioContext({ latencyHint: 'interactive' });
     this.gainNode = this.audioContext.createGain(); this.gainNode.connect(this.audioContext.destination);
     this.analysisService = new AudioAnalysisService(this.audioContext);
     this.analysisService.connectSource(this.gainNode);
-    // Inaudible keep-alive node to prevent OS/device sleep and audio thread spin-down
-    try {
-      if (typeof this.audioContext.createConstantSource === 'function') {
-        const silentSource = this.audioContext.createConstantSource();
-        const silentGain = this.audioContext.createGain();
-        silentGain.gain.value = 0.00001;
-        silentSource.connect(silentGain);
-        silentGain.connect(this.audioContext.destination);
-        silentSource.start();
+
+    // Apply stored or selected output sink if supported
+    if (typeof (this.audioContext as any).setSinkId === 'function') {
+      const sink = this.currentSinkId !== 'default'
+        ? this.currentSinkId
+        : (typeof window !== 'undefined' ? (localStorage.getItem('cristi_audio_output_device_id') || 'default') : 'default');
+      if (sink && sink !== 'default') {
+        void (this.audioContext as any).setSinkId(sink).catch(() => {});
       }
-    } catch {}
+    }
   }
   async resumeContext(): Promise<void> {
     this.initContext();
@@ -73,30 +94,37 @@ export class AudioOutputPlayer implements AudioPlaybackPort {
     try {
       if (!this.audioContext || this.audioContext.state !== 'running') await this.resumeContext();
       if (this.destroyed || epoch !== this.playout.generation || !this.audioContext) return;
-      let binary: string;
-      try {
-        binary = atob(base64);
-      } catch {
-        this.recordInvalidChunk('base64 inválido');
-        return;
+      const samples = this.decodePcm(base64);
+      if (!samples || samples.length === 0) return;
+      this.applyMicroCrossfade(samples);
+
+      const chunkDurationMs = (samples.length / this.sampleRate) * 1000;
+      this.playout.receive(performance.now(), chunkDurationMs);
+
+      // Detect underrun during active generation: pipeline ran dry
+      const now = this.audioContext.currentTime;
+      if (this.nextScheduleTime < now && this.sources.size === 0 && !this.playout.generationComplete && !this.playout.turnComplete) {
+        if (this.isPlaying && this.queue.length === 0) {
+          this.playout.underruns++;
+        }
+        // Do NOT set state = 'PREFILL' during active playback.
+        // Once playback is underway, an underrun recovery must play the incoming chunk immediately
+        // rather than freezing the audio for 100ms+ in PREFILL waiting for more chunks.
       }
-      if (binary.length % 2) { this.recordInvalidChunk('desalineado'); return; }
-      const samples = new Float32Array(binary.length / 2);
-      for (let i = 0; i < samples.length; i++) {
-        const value = binary.charCodeAt(i * 2) | binary.charCodeAt(i * 2 + 1) << 8;
-        samples[i] = (value >= 32768 ? value - 65536 : value) / 32768;
-      }
-      this.playout.receive(performance.now(), samples.length / 24);
-      if (this.nextScheduleTime < this.audioContext.currentTime && this.sources.size === 0 && !this.playout.generationComplete) {
-        if (this.isPlaying && this.queue.length === 0) this.playout.underruns++;
-        this.playout.state = 'PREFILL';
-      }
+
       if (this.playout.state === 'PREFILL') {
         this.queue.push(samples);
         this.queuedSamples += samples.length;
-        if (!this.prefillTimer) this.prefillTimer = setTimeout(() => this.flush(), this.playout.targetMs);
-        if (this.queuedSamples / 24 >= this.playout.targetMs || this.queuedSamples >= 960) this.flush();
-      } else this.schedule(samples);
+        const queuedMs = (this.queuedSamples / this.sampleRate) * 1000;
+        if (!this.prefillTimer) {
+          this.prefillTimer = setTimeout(() => this.flush(), this.playout.targetMs);
+        }
+        if (queuedMs >= this.playout.targetMs || this.playout.generationComplete || this.playout.turnComplete) {
+          this.flush();
+        }
+      } else {
+        this.schedule(samples);
+      }
     } finally { this.pending--; this.checkEnd(); }
   }
   async playAudioChunk(data: string): Promise<void> {
@@ -119,14 +147,27 @@ export class AudioOutputPlayer implements AudioPlaybackPort {
     if (!context || !this.gainNode || !samples.length) return;
     const buffer = context.createBuffer(1, samples.length, this.sampleRate);
     buffer.getChannelData(0).set(samples);
-    const source = context.createBufferSource(); source.buffer = buffer;
-    // Clock-exact playback. Never slow the stream to control speaking style.
+    const source = context.createBufferSource();
+    source.buffer = buffer;
     source.playbackRate.value = 1;
     source.connect(this.gainNode);
-    this.nextScheduleTime = Math.max(this.nextScheduleTime, context.currentTime + 0.05);
-    source.start(this.nextScheduleTime); this.nextScheduleTime += buffer.duration;
-    this.playout.consume(samples.length / 24);
-    this.playout.scheduledAheadMs = (this.nextScheduleTime - context.currentTime) * 1000;
+
+    const now = context.currentTime;
+
+    if (!this.isPlaying) {
+      // Starting from silence / initial playout: apply lead-time (20ms) so OS audio hardware spins up cleanly
+      this.nextScheduleTime = now + 0.020;
+    } else if (this.nextScheduleTime < now) {
+      // Underrun recovery during active playback: start immediately at now!
+      // Do NOT inject artificial silence into the middle of speech!
+      this.nextScheduleTime = now;
+    }
+    // When nextScheduleTime >= now, schedule EXACTLY at nextScheduleTime for seamless gapless concatenation
+
+    source.start(this.nextScheduleTime);
+    this.nextScheduleTime += buffer.duration;
+    this.playout.consume((samples.length / this.sampleRate) * 1000);
+    this.playout.scheduledAheadMs = Math.max(0, (this.nextScheduleTime - now) * 1000);
     this.sources.add(source);
     if (!this.isPlaying) {
       this.isPlaying = true;
@@ -136,6 +177,45 @@ export class AudioOutputPlayer implements AudioPlaybackPort {
       this.analysisService?.start();
     }
     source.onended = () => { source.disconnect(); this.sources.delete(source); this.checkEnd(); };
+  }
+  private decodePcm(base64: string): Float32Array | null {
+    try {
+      let bytes: Uint8Array;
+      if (typeof Buffer !== 'undefined') {
+        const buf = Buffer.from(base64, 'base64');
+        bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      } else {
+        const binary = atob(base64);
+        const len = binary.length;
+        bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      }
+      if (bytes.byteLength % 2 !== 0) {
+        this.recordInvalidChunk('desalineado');
+        return null;
+      }
+      const numSamples = bytes.byteLength / 2;
+      const samples = new Float32Array(numSamples);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let i = 0; i < numSamples; i++) {
+        samples[i] = view.getInt16(i * 2, true) / 32768.0;
+      }
+      return samples;
+    } catch {
+      this.recordInvalidChunk('base64 inválido');
+      return null;
+    }
+  }
+  private applyMicroCrossfade(samples: Float32Array): void {
+    const rampSamples = Math.min(48, Math.floor(samples.length / 4));
+    if (rampSamples <= 0) return;
+    for (let i = 0; i < rampSamples; i++) {
+      const factor = i / rampSamples;
+      samples[i] *= factor;
+      samples[samples.length - 1 - i] *= factor;
+    }
   }
   private recordInvalidChunk(reason: string): void {
     this.invalidChunks++;

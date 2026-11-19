@@ -1,7 +1,7 @@
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import {
   Zap, Volume2, Music,
-  Database, Layers, Save, X, FileCode
+  Save, X, FileCode
 } from 'lucide-react';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { soundFxService } from '../domain/audio/SoundFxService.js';
@@ -11,8 +11,6 @@ import { RawJsonConfigModal } from './components/RawJsonConfigModal';
 const GeneralTab = lazy(() => import('./tabs/GeneralTab').then(module => ({ default: module.GeneralTab })));
 const VoiceTab = lazy(() => import('./tabs/VoiceTab').then(module => ({ default: module.VoiceTab })));
 const WindowsMediaTab = lazy(() => import('./tabs/WindowsMediaTab').then(m => ({ default: m.WindowsMediaTab })));
-const MemoryTab = lazy(() => import('./tabs/MemoryTab').then(module => ({ default: module.MemoryTab })));
-const McpTab = lazy(() => import('./tabs/McpTab').then(module => ({ default: module.McpTab })));
 
 export interface SettingsAppProps {
   isModal?: boolean;
@@ -23,8 +21,6 @@ const TABS = [
   { id: 'general', label: 'General & IA', icon: Zap },
   { id: 'voice', label: 'Voz & Audio', icon: Volume2 },
   { id: 'media', label: 'Windows & Spotify', icon: Music },
-  { id: 'memory', label: 'Memoria Contextual', icon: Database },
-  { id: 'mcp', label: 'Servidores MCP', icon: Layers }
 ];
 
 export const SettingsApp: React.FC<SettingsAppProps> = ({ isModal = false, onClose = null }) => {
@@ -141,8 +137,6 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({ isModal = false, onClo
             {activeTab === 'general' && <GeneralTab />}
             {activeTab === 'voice' && <VoiceTab />}
             {activeTab === 'media' && <WindowsMediaTab />}
-            {activeTab === 'memory' && <MemoryTab />}
-            {activeTab === 'mcp' && <McpTab />}
           </Suspense>
         </main>
       </div>

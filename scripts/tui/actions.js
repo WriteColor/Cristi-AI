@@ -7,21 +7,6 @@ import { ROOT_DIR } from './diagnostics.js';
 
 const require = createRequire(import.meta.url);
 
-export function compileWasapiHelper() {
-  if (process.platform !== 'win32') return true;
-  const source = path.join(ROOT_DIR, 'native', 'CristiWasapiLoopback.cs');
-  const script = path.join(ROOT_DIR, 'native', 'build-wasapi-helper.ps1');
-  const output = path.join(ROOT_DIR, 'native', 'CristiWasapiLoopback.exe');
-
-  if (!fs.existsSync(source) || !fs.existsSync(script)) return false;
-  const res = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Source', source, '-Output', output], {
-    cwd: ROOT_DIR,
-    stdio: 'ignore',
-    windowsHide: true
-  });
-  return res.status === 0;
-}
-
 export function compileInputHelper() {
   if (process.platform !== 'win32') return true;
   const source = path.join(ROOT_DIR, 'native', 'CristiInput.cs');
@@ -74,19 +59,29 @@ export function runPostInstall() {
 
   // 2. Ensure Electron binary is present
   try {
-    const electronPkgDir = path.join(ROOT_DIR, 'node_modules', 'electron');
-    const pathTxt = path.join(electronPkgDir, 'path.txt');
-    const distExe = path.join(electronPkgDir, 'dist', 'electron.exe');
-
-    const hasBinary =
-      (fs.existsSync(pathTxt) && fs.existsSync(fs.readFileSync(pathTxt, 'utf8').trim())) ||
-      fs.existsSync(distExe);
+    let hasBinary = false;
+    try {
+      const electronPath = require('electron');
+      hasBinary = typeof electronPath === 'string' && fs.existsSync(electronPath);
+    } catch (_) {}
 
     if (!hasBinary) {
+      const electronPkgDir = path.join(ROOT_DIR, 'node_modules', 'electron');
+      const distExe = path.join(electronPkgDir, 'dist', 'electron.exe');
+      const pathTxt = path.join(electronPkgDir, 'path.txt');
+      hasBinary = fs.existsSync(distExe) || (fs.existsSync(pathTxt) && fs.existsSync(path.join(electronPkgDir, 'dist', fs.readFileSync(pathTxt, 'utf8').trim())));
+    }
+
+    if (!hasBinary) {
+      const electronPkgDir = path.join(ROOT_DIR, 'node_modules', 'electron');
       const installScript = path.join(electronPkgDir, 'install.js');
       if (fs.existsSync(installScript)) {
         console.log('   [INFO] Descargando binario nativo de Electron...');
-        spawnSync(process.execPath, [installScript], { stdio: 'inherit', cwd: ROOT_DIR });
+        spawnSync(process.execPath, [installScript], {
+          stdio: 'inherit',
+          cwd: ROOT_DIR,
+          timeout: 45000
+        });
         console.log('   [OK] Binario de Electron listo.');
       }
     } else {
@@ -109,10 +104,10 @@ export function runPostInstall() {
 }
 
 export async function executeSetupAction() {
-  const wasapiOk = compileWasapiHelper();
   const inputOk = compileInputHelper();
   const electronOk = compileElectron();
-  return { wasapiOk, inputOk, electronOk };
+
+  return { inputOk, electronOk };
 }
 
 export async function executeCleanAction() {
@@ -120,7 +115,6 @@ export async function executeCleanAction() {
 }
 
 export async function executeBuildAll() {
-  compileWasapiHelper();
   compileInputHelper();
   return compileElectron();
 }
@@ -139,7 +133,6 @@ if (executedFilePath === currentFilePath) {
 }
 
 export default {
-  compileWasapiHelper,
   compileInputHelper,
   compileElectron,
   cleanArtifacts,

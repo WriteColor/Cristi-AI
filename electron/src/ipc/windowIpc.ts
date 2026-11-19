@@ -423,20 +423,6 @@ export function registerWindowIpc(): void {
     return { success: true };
   });
 
-  handleTrusted('open-camera-window', () => {
-    windowManager.createCameraWindow();
-    return { success: true };
-  });
-
-  handleTrusted('close-camera-window', () => {
-    windowManager.closeCameraWindow();
-    return { success: true };
-  });
-
-  handleTrusted('is-camera-window-open', () => {
-    return windowManager.isCameraWindowOpen();
-  });
-
   handleTrusted('open-telemetry-window', () => {
     windowManager.createTelemetryWindow();
     return { success: true };

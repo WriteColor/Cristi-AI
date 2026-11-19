@@ -9,7 +9,6 @@ export class WindowManager {
   private static instance: WindowManager;
   private mainWindow: BrowserWindow | null = null;
   private settingsWindow: BrowserWindow | null = null;
-  private cameraWindow: BrowserWindow | null = null;
   private telemetryWindow: BrowserWindow | null = null;
   private rootDir: string;
   private isDev: boolean;
@@ -41,18 +40,10 @@ export class WindowManager {
     return this.settingsWindow;
   }
 
-  public getCameraWindow(): BrowserWindow | null {
-    return this.cameraWindow;
-  }
-
   public getTelemetryWindow(): BrowserWindow | null { return this.telemetryWindow; }
 
   public isSettingsActive(): boolean {
     return !!(this.settingsWindow && !this.settingsWindow.isDestroyed() && this.settingsWindow.isVisible());
-  }
-
-  public isCameraWindowOpen(): boolean {
-    return !!(this.cameraWindow && !this.cameraWindow.isDestroyed() && this.cameraWindow.isVisible());
   }
 
   /**
@@ -117,7 +108,8 @@ export class WindowManager {
       // The transparent companion overlay is the only primary surface that
       // remains above desktop applications.
       alwaysOnTop: true,
-      skipTaskbar: true,
+      skipTaskbar: false,
+      show: true,
       focusable: true,
       resizable: false,
       movable: false,
@@ -136,7 +128,16 @@ export class WindowManager {
     this.mainWindow.setIgnoreMouseEvents(true);
 
     // 'screen-saver', 1 keeps window persistently above all desktop windows with highest OS priority
-    this.mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+    this.mainWindow.setAlwaysOnTop(true, 'floating', 1);
+
+
+
+    this.mainWindow.once('ready-to-show', () => {
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.show();
+        this.mainWindow.focus();
+      }
+    });
 
     if (this.isDev) {
       let devConnected = false;
@@ -178,6 +179,10 @@ export class WindowManager {
       this.mainWindow.webContents.once('did-finish-load', () => {
         devConnected = true;
         console.log('[WindowManager] ✓ Conectado exitosamente al servidor Vite HMR (http://localhost:5173)');
+        if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+          this.mainWindow.show();
+          this.mainWindow.focus();
+        }
       });
 
       loadDevWithRetry();
@@ -189,7 +194,9 @@ export class WindowManager {
 
     this.mainWindow.on('blur', () => {
       if (this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isAlwaysOnTop()) {
-        this.mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+        this.mainWindow.setAlwaysOnTop(true, 'floating', 1);
+
+
       }
     });
 
@@ -207,7 +214,6 @@ export class WindowManager {
     if (this.settingsWindow && !this.settingsWindow.isDestroyed()) {
       unregisterGlobalShortcuts();
       this.mainWindow?.hide();
-      this.closeCameraWindow();
       this.closeTelemetryWindow();
       if (this.settingsWindow.isMinimized()) this.settingsWindow.restore();
       if (!this.settingsWindow.isMaximized()) this.settingsWindow.maximize();
@@ -223,7 +229,6 @@ export class WindowManager {
     // bypass it while configuration is being edited.
     this.mainWindow?.webContents.send('settings-window-state', { isOpen: true });
     this.mainWindow?.hide();
-    this.closeCameraWindow();
     this.closeTelemetryWindow();
 
     this.settingsWindow = new BrowserWindow({
@@ -280,7 +285,9 @@ export class WindowManager {
       if (this.mainWindow && !this.mainWindow.isDestroyed()) {
         try {
           this.mainWindow.show();
-          this.mainWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+          this.mainWindow.setAlwaysOnTop(true, 'floating', 1);
+
+
           this.mainWindow.webContents.send('companion-resume');
           this.mainWindow.webContents.send('settings-window-state', { isOpen: false });
         } catch (_) {}
@@ -296,79 +303,7 @@ export class WindowManager {
     }
   }
 
-  /**
-   * Creates or activates the dedicated WebRTC camera monitor window.
-   */
-  public createCameraWindow(): BrowserWindow {
-    if (this.cameraWindow && !this.cameraWindow.isDestroyed()) {
-      if (this.cameraWindow.isMinimized()) this.cameraWindow.restore();
-      this.cameraWindow.show();
-      this.cameraWindow.focus();
-      return this.cameraWindow;
-    }
 
-    this.cameraWindow = new BrowserWindow({
-      width: 680,
-      height: 520,
-      minWidth: 440,
-      minHeight: 360,
-      backgroundColor: '#09090b',
-      title: 'Cristi AI • Monitor Óptico de Cámara',
-      show: false,
-      frame: true,
-      alwaysOnTop: true,
-      autoHideMenuBar: true,
-      icon: this.getAppIcon() || undefined,
-      webPreferences: { ...createSecureWebPreferences(this.getPreloadPath('camera')) },
-    });
-    secureWindow(this.cameraWindow, 'camera', this.isDev ? this.rendererUrl + '/camera.html' : 'app://cristi/camera.html');
-
-    this.cameraWindow.setAlwaysOnTop(true, 'pop-up-menu');
-
-    this.cameraWindow.once('ready-to-show', () => {
-      if (this.cameraWindow && !this.cameraWindow.isDestroyed()) {
-        this.cameraWindow.show();
-      }
-    });
-
-    if (this.isDev) {
-      const devUrl = `${this.rendererUrl}/camera.html`;
-      const loadCameraDev = (retries = 30) => {
-        if (!this.cameraWindow || this.cameraWindow.isDestroyed()) return;
-        this.cameraWindow.loadURL(devUrl).catch((err) => {
-          if (retries > 0) {
-            setTimeout(() => loadCameraDev(retries - 1), 300);
-          } else {
-            console.error('[WindowManager] No se pudo conectar a camera en Vite (http://localhost:5173/camera.html):', err);
-          }
-        });
-      };
-      loadCameraDev();
-    } else {
-      this.cameraWindow.loadURL('app://cristi/camera.html').catch(() => {
-        console.error('[WindowManager] No se pudo cargar la página segura.');
-      });
-    }
-
-    this.cameraWindow.on('closed', () => {
-      this.cameraWindow = null;
-      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-        this.mainWindow.webContents.send('camera-window-state', { isOpen: false });
-      }
-    });
-
-    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-      this.mainWindow.webContents.send('camera-window-state', { isOpen: true });
-    }
-
-    return this.cameraWindow;
-  }
-
-  public closeCameraWindow(): void {
-    if (this.cameraWindow && !this.cameraWindow.isDestroyed()) {
-      this.cameraWindow.close();
-    }
-  }
 
   public createTelemetryWindow(): BrowserWindow {
     if (this.telemetryWindow && !this.telemetryWindow.isDestroyed()) {

@@ -11,7 +11,7 @@ export function registerSecurityIpc(): void {
   });
   handleTrusted('secure-delete-secret', async (_event, key) => { await credentialVault.delete(key); return { success: true }; });
   handleTrusted('credential-status', async () => { await readPublicConfig(); return credentialVault.status(); });
-  handleTrusted('live-token', async (_event, model) => { await readPublicConfig(); return issueLiveToken(model); });
+  handleTrusted('live-token', async (_event, ...args) => { const [model, purpose] = args; await readPublicConfig(); return issueLiveToken(model, purpose); });
   handleTrusted('gemini-generate', async (_event, model, body) => {
     const key = await credentialVault.get('gemini.apiKey');
     if (!key) throw new Error('Credencial Gemini no configurada.');

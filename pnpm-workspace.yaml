@@ -2,3 +2,17 @@ allowBuilds:
   electron: true
   electron-winstaller: true
   esbuild: true
+  onnxruntime-node: true
+
+peerDependencyRules:
+  allowAny:
+    - typescript
+    - '@pixi/core'
+    - '@pixi/display'
+  allowedVersions:
+    typescript: '*'
+    '@pixi/core': '*'
+    '@pixi/display': '*'
+  ignoreMissing:
+    - '@pixi/sprite'
+    - '@pixi/loaders'

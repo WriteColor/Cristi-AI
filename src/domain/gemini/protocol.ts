@@ -32,7 +32,7 @@ export interface LiveClientOptions {
   onInterrupted?: () => void; onTurnComplete?: () => void;
   onTelemetry?: (metrics: AggregatedLiveMetrics) => void;
   onToolCall?: (calls: LiveToolCall[], socket: WebSocket) => unknown;
-  onReconnecting?: (attempt: number, delay: number) => void;
+  onReconnecting?: (attempt: number, delay: number, isPlannedRotation?: boolean) => void;
   onGenerationComplete?: () => void; onGenerationStart?: () => void;
   onToolCallCancellation?: (ids: string[]) => void;
   onInteractionStatus?: (status: 'IN_PROGRESS' | 'IDLE') => void;

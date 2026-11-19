@@ -3,9 +3,9 @@
  * Maps currently playing tracks and musical genres/moods to Live2D emotions and motions.
  */
 
-import { eventBus, EVENTS } from '../../../infrastructure/events/eventBus.ts';
-import { logger } from '../../../infrastructure/logging/logger.ts';
-import { modularConfigManager } from '../../../config/ModularConfigManager';
+import { eventBus, EVENTS } from '../../infrastructure/events/eventBus.ts';
+import { logger } from '../../infrastructure/logging/logger.ts';
+import { modularConfigManager } from '../../config/ModularConfigManager';
 
 export interface MusicMoodResult {
   mood: 'chill' | 'rock' | 'metal' | 'love' | 'sad' | 'dance' | 'dark' | 'happy';

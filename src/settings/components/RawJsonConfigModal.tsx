@@ -17,7 +17,6 @@ const CONFIG_FILES: Array<{ key: ConfigSectionKey; label: string; filename: stri
   { key: 'voices', label: 'Voces (voices.json)', filename: 'voices.json' },
   { key: 'avatars', label: 'Modelos Live2D (avatars.json)', filename: 'avatars.json' },
   { key: 'prompts', label: 'Prompt Maestro (prompts.json)', filename: 'prompts.json' },
-  { key: 'mcp', label: 'Servidores MCP (mcp.json)', filename: 'mcp.json' },
   { key: 'spotify', label: 'Spotify & Emociones (spotify.json)', filename: 'spotify.json' }
 ];
 

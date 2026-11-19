@@ -2,6 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import * as electron from 'electron';
 import { getAppRootDir } from './paths.ts';
+import {
+  sanitizeConfigForCommit,
+  hasSensitiveCredentials,
+  mergeConfigObjects
+} from '../../../shared/security.ts';
 
 interface ElectronAppLike {
   isPackaged?: boolean;
@@ -30,6 +35,23 @@ export class ModularConfigLoader {
     }
   }
 
+  private getLocalFilePath(targetFile: string): string {
+    const parsed = path.parse(targetFile);
+    return path.join(this.baseDir, `${parsed.name}.local${parsed.ext}`);
+  }
+
+  private async atomicWriteFile(filePath: string, data: unknown): Promise<void> {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
+    try {
+      await fs.rename(tmp, filePath);
+    } catch (_) {
+      await fs.copyFile(tmp, filePath);
+      await fs.unlink(tmp).catch(() => {});
+    }
+  }
+
   async readSection<T>(filename: string, defaultValue: T): Promise<T> {
     const targetFile = filename.endsWith('.json') ? filename : `${filename}.json`;
 
@@ -44,39 +66,73 @@ export class ModularConfigLoader {
       }
     }
 
-    // 2. Read from baseDir (development config or bundled app.asar/config)
-    const fullPath = path.join(this.baseDir, targetFile);
+    // 2. Read from baseDir (tracked template config in git or bundled app.asar/config)
+    const fullBasePath = path.join(this.baseDir, targetFile);
+    let baseData: any = defaultValue;
     try {
-      const data = await fs.readFile(fullPath, 'utf8');
-      return JSON.parse(data) as T;
+      const raw = await fs.readFile(fullBasePath, 'utf8');
+      baseData = JSON.parse(raw);
     } catch (_) {
-      return defaultValue;
+      baseData = defaultValue;
     }
+
+    // 3. In development mode (!app.isPackaged), check for local secret override file (*.local.json)
+    if (!app.isPackaged) {
+      const localPath = this.getLocalFilePath(targetFile);
+      let localData: any = null;
+      try {
+        const rawLocal = await fs.readFile(localPath, 'utf8');
+        localData = JSON.parse(rawLocal);
+      } catch (_) {
+        localData = null;
+      }
+
+      // Auto-migration safeguard:
+      // If the tracked base file accidentally has non-blank credentials, automatically migrate them
+      // to localData (gitignored) and write back a sanitized template with blank credentials to base.
+      if (hasSensitiveCredentials(baseData)) {
+        try {
+          const merged = localData ? mergeConfigObjects(baseData, localData) : baseData;
+          localData = merged;
+          await this.atomicWriteFile(localPath, localData);
+          baseData = sanitizeConfigForCommit(baseData);
+          await this.atomicWriteFile(fullBasePath, baseData);
+          console.log(`[ModularConfigLoader] Migrated secrets from ${targetFile} to local config.`);
+        } catch (migErr) {
+          console.warn(`[ModularConfigLoader] Auto-migration error for ${targetFile}:`, migErr);
+        }
+      }
+
+      if (localData && typeof localData === 'object') {
+        return mergeConfigObjects(baseData, localData) as T;
+      }
+    }
+
+    return baseData as T;
   }
 
   async writeSection(filename: string, data: unknown): Promise<void> {
     const targetFile = filename.endsWith('.json') ? filename : `${filename}.json`;
+
     // In packaged Electron, write to userData to respect read-only app.asar
-    const targetDir = (app.isPackaged && this.userConfigDir) ? this.userConfigDir : this.baseDir;
-
-    await fs.mkdir(targetDir, { recursive: true });
-    const fullPath = path.join(targetDir, targetFile);
-    const tmp = `${fullPath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-    try {
-      await fs.rename(tmp, fullPath);
-    } catch (_) {
-      await fs.copyFile(tmp, fullPath);
-      await fs.unlink(tmp).catch(() => {});
+    if (app.isPackaged && this.userConfigDir) {
+      const userPath = path.join(this.userConfigDir, targetFile);
+      await this.atomicWriteFile(userPath, data);
+      return;
     }
 
-    // When in development mode and writing spotify.json, also sync standalone server config if present
-    if (!app.isPackaged && targetFile === 'spotify.json') {
-      try {
-        const standaloneConfig = path.join(getAppRootDir(), 'src', 'mcp', 'servers', 'spotify', 'spotify-mcp-server', 'spotify-config.json');
-        await fs.writeFile(standaloneConfig, JSON.stringify(data, null, 2), 'utf8').catch(() => {});
-      } catch (_) {}
-    }
+    // In development mode:
+    // 1. Write the full unredacted config (including private credentials/tokens) to the gitignored local file
+    const localPath = this.getLocalFilePath(targetFile);
+    await this.atomicWriteFile(localPath, data);
+
+    // 2. Sanitize data so all sensitive keys (passwords, tokens, apiKeys, clientIds, secrets)
+    // are blanked ("" or null), preserving non-sensitive application settings, options and structures
+    const sanitized = sanitizeConfigForCommit(data);
+
+    // 3. Write sanitized template to the tracked base configuration file
+    const basePath = path.join(this.baseDir, targetFile);
+    await this.atomicWriteFile(basePath, sanitized);
   }
 
   async loadAll() {
@@ -86,11 +142,11 @@ export class ModularConfigLoader {
       voices: await this.readSection('voices.json', []),
       avatars: await this.readSection('avatars.json', []),
       prompts: await this.readSection('prompts.json', {}),
-      mcp: await this.readSection('mcp.json', { servers: [] }),
       spotify: await this.readSection('spotify.json', {})
     };
   }
 }
 
 export const modularConfigLoader = new ModularConfigLoader();
+
 

@@ -6,9 +6,6 @@ import {
   AvatarStage,
   FloatingHUD,
   ContextMenu,
-  ScreenRegionOverlay,
-  ScreenRegionPicker,
-  DesktopWidgets,
   ToastContainer
 } from './components';
 import {
@@ -17,8 +14,7 @@ import {
   useAudioStore,
   useVisionStore,
   useSettingsStore,
-  useTelemetryStore,
-  useWidgetStore
+  useTelemetryStore
 } from './stores/index.js';
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts.js';
 import { useCompanionServices } from './hooks/useCompanionServices.js';
@@ -32,6 +28,8 @@ export function App() {
   React.useEffect(() => {
     void useSettingsStore.getState().loadConfig().catch(error => useSessionStore.getState().setErrorMessage(String(error)));
   }, []);
+
+
 
   React.useEffect(() => logger.subscribe((entry) => {
     if (entry.level !== 'warn' && entry.level !== 'error') return;
@@ -48,7 +46,6 @@ export function App() {
   const { isCameraActive, isScreenWatchActive, screenRegion, isRegionPickerOpen, openRegionPicker, closeRegionPicker } = useVisionStore(useShallow(s => ({ isCameraActive: s.isCameraActive, isScreenWatchActive: s.isScreenWatchActive, screenRegion: s.screenRegion, isRegionPickerOpen: s.isRegionPickerOpen, openRegionPicker: s.openRegionPicker, closeRegionPicker: s.closeRegionPicker })));
   const { config, switchAiModel, switchVoice, handleOpenSettings, updateConfig } = useSettingsStore(useShallow(s => ({ config: s.config, switchAiModel: s.switchAiModel, switchVoice: s.switchVoice, handleOpenSettings: s.handleOpenSettings, updateConfig: s.updateConfig })));
   const openTelemetry = React.useCallback(() => { void electronBridge.openTelemetryWindow(); }, []);
-  const { showWidgets, toggleShowWidgets } = useWidgetStore(useShallow(s => ({ showWidgets: s.showWidgets, toggleShowWidgets: s.toggleShowWidgets })));
   const avatarViewMode = config.avatarViewMode || 'torso';
   const live2dVisible = config.live2dVisible !== false;
   const live2dModelId = config.live2dModelId === 'jane_doe' ? 'jane_doe' : 'yanderegirl';
@@ -65,7 +62,7 @@ export function App() {
   // Background services coordination & native shortcuts
   const {
     handleToggleConnection, handleToggleCamera, handleToggleScreenWatch, handleRegionSelected,
-    handleClearScreenRegion, handleModelContextMenu, handleMinimizeToTray, resetInactivityTimer
+    handleClearScreenRegion, handleModelContextMenu, handleMinimizeToTray, handleInterruptVoice, resetInactivityTimer
   } = useCompanionServices({ live2dRef });
 
   React.useEffect(() => {
@@ -168,33 +165,25 @@ export function App() {
         onClearScreenRegion={handleClearScreenRegion} onToggleViewMode={toggleAvatarViewMode}
         onToggleLive2d={toggleLive2d} onToggleLive2dModel={toggleLive2dModel}
         onToggleZenMode={toggleZenMode} onWakeUi={resetInactivityTimer}
+        onInterruptVoice={handleInterruptVoice}
       />
 
       {/* 4. ContextMenu */}
       <ContextMenu
         position={contextMenu} isOpen={contextMenu.isOpen} onClose={closeContextMenu}
-        onOpenSettings={handleOpenSettings} onToggleCamera={handleToggleCamera} isCameraActive={isCameraActive}
+        onOpenSettings={handleOpenSettings}
         onToggleBackdrop={toggleBackdrop} isSolidBackdrop={isSolidBackdrop}
         onTriggerRandomGesture={triggerRandomGesture} onToggleAlwaysOnTop={toggleAlwaysOnTop} isAlwaysOnTop={isAlwaysOnTop}
         viewMode={avatarViewMode} onToggleViewMode={toggleAvatarViewMode} isZenMode={isZenMode} onToggleZenMode={toggleZenMode}
         isLive2dVisible={live2dVisible} live2dModelId={live2dModelId} onToggleLive2d={toggleLive2d} onToggleLive2dModel={toggleLive2dModel}
-        onMinimizeToTray={handleMinimizeToTray} showWidgets={showWidgets} onToggleWidgets={toggleShowWidgets}
+        onMinimizeToTray={handleMinimizeToTray}
         isClickThroughEnabled={isClickThroughEnabled} onToggleClickThrough={toggleClickThrough}
-        onTogglePerformanceHUD={openTelemetry} onOpenRegionPicker={openRegionPicker}
+        onTogglePerformanceHUD={openTelemetry}
         isMuted={isMuted} onToggleMute={toggleMute} activeAiModelId={config.modelId} onSwitchAiModel={switchAiModel}
         activeVoiceName={config.voiceName} onSwitchVoice={switchVoice}
       />
 
-      {/* 5. ScreenRegionOverlay & ScreenRegionPicker */}
-      <ScreenRegionOverlay region={screenRegion} isWatchActive={isScreenWatchActive} />
-      {isRegionPickerOpen && (
-        <ScreenRegionPicker onRegionSelected={handleRegionSelected} onCancel={closeRegionPicker} />
-      )}
-
-      {/* 6. DesktopWidgets */}
-      <DesktopWidgets isVisible={showWidgets && isUiVisible && !isZenMode} />
-
-      {/* 8. ToastContainer */}
+      {/* ToastContainer */}
       <ToastContainer />
     </div>
   );

@@ -1,11 +1,8 @@
 import { disposeCapabilities } from '../security/CapabilityRouter';
 import { registerWindowIpc } from './windowIpc';
 import { registerSystemIpc } from './systemIpc';
-import { registerMemoryIpc } from './memoryIpc';
 import { registerSecurityIpc } from './securityIpc';
-import { registerMcpIpc } from './mcpIpc';
 import { registerTelemetryIpc } from './telemetryIpc';
-import { registerBrowserIpc } from './browserIpc';
 
 let handlersRegistered = false;
 
@@ -17,11 +14,8 @@ export function registerAllIpcHandlers(rootDir: string): void {
 
   registerWindowIpc();
   registerSystemIpc(rootDir);
-  registerMemoryIpc();
   registerSecurityIpc();
-  registerMcpIpc();
   registerTelemetryIpc();
-  registerBrowserIpc();
 
   handlersRegistered = true;
   console.log('[IPCRouter] ✓ All modular IPC domain handlers registered successfully.');

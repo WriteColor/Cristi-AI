@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 import { ScreenRegion, VisionDetection } from '@/types';
-import { visionStreamService, type VisionCaptureMode } from '../domain/vision/VisionStreamService.js';
+export type VisionCaptureMode = 'fullscreen' | 'region' | 'window' | 'camera';
 import { electronBridge } from '../services/desktop/ElectronBridge.js';
 
-export type { ScreenRegion, VisionDetection, VisionCaptureMode };
+export type { ScreenRegion, VisionDetection };
 
 export interface WindowSourceItem {
   id: string;
@@ -135,11 +135,6 @@ export const useVisionStore = create<VisionState>()((set, get) => ({
     set({ isScreenWatching: isActive, isScreenWatchActive: isActive }),
   setIsCameraActive: (isCameraActive) => {
     set({ isCameraActive, captureMode: isCameraActive ? 'camera' : get().captureMode });
-    if (isCameraActive) {
-      void visionStreamService.startCameraMonitoring({ fps: 0.5 });
-    } else {
-      visionStreamService.stopCameraMonitoring();
-    }
   },
   openRegionPicker: () => set({ isPickerActive: true, isRegionPickerOpen: true }),
   closeRegionPicker: () => set({ isPickerActive: false, isRegionPickerOpen: false }),
@@ -214,37 +209,20 @@ export const useVisionStore = create<VisionState>()((set, get) => ({
     const windowTitle = opts.windowTitle || state.targetWindowTitle;
     const region = opts.region !== undefined ? opts.region : state.screenRegion;
 
-    if (mode === 'camera') {
-      const ok = await visionStreamService.startCameraMonitoring({ fps: 0.5 });
-      set({ isCameraActive: ok, captureMode: 'camera' });
-      return ok;
-    }
-
-    const ok = await visionStreamService.startVisionMonitoring({
-      mode,
-      displayId,
-      region,
-      windowId: windowId || undefined,
-      targetWindow: windowTitle || undefined,
-      fps: 0.5
+    set({
+      isScreenWatching: mode !== 'camera',
+      isScreenWatchActive: mode !== 'camera',
+      isCameraActive: mode === 'camera',
+      captureMode: mode,
+      targetDisplayId: displayId,
+      targetWindowId: windowId,
+      targetWindowTitle: windowTitle,
+      screenRegion: region
     });
-
-    if (ok) {
-      set({
-        isScreenWatching: true,
-        isScreenWatchActive: true,
-        captureMode: mode,
-        targetDisplayId: displayId,
-        targetWindowId: windowId,
-        targetWindowTitle: windowTitle,
-        screenRegion: region
-      });
-    }
-    return ok;
+    return true;
   },
 
   stopVisionPipeline: () => {
-    visionStreamService.stopVisionMonitoring();
     set({
       isScreenWatching: false,
       isScreenWatchActive: false,

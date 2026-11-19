@@ -6,11 +6,17 @@
  * high-sensitivity VAD, and spoken conversational filler directives.
  */
 
-import type { IGeminiModelController, ControllerSetupParams } from './GeminiModelController';
+import {
+  type IGeminiModelController,
+  type ControllerSetupParams,
+  assembleEnrichedPrompt,
+  DEFAULT_CONTEXT_WINDOW_COMPRESSION,
+} from './GeminiModelController';
 
 export class Gemini38ExtendedThinkingController implements IGeminiModelController {
   public readonly family = 'gemini-3.8-live-extended-thinking' as const;
   public readonly supportsThinking = true;
+  public readonly supportsFullSessionClientContent = true;
   public readonly streamingMediaFormat = 'distinctAudioVideo' as const;
 
   public buildSetupMessage(params: ControllerSetupParams): Record<string, unknown> {
@@ -32,6 +38,8 @@ export class Gemini38ExtendedThinkingController implements IGeminiModelControlle
             includeThoughts: true,
           },
         },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         systemInstruction: {
           parts: [{ text: params.systemPrompt }],
         },
@@ -43,12 +51,15 @@ export class Gemini38ExtendedThinkingController implements IGeminiModelControlle
             disabled: false,
             startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
             endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-            silenceDurationMs: 450,
-            prefixPaddingMs: 250,
+            silenceDurationMs: 800,
+            prefixPaddingMs: 300,
           },
         },
         contextWindowCompression: {
-          slidingWindow: {},
+          triggerTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.triggerTokens,
+          slidingWindow: {
+            targetTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.slidingWindow.targetTokens,
+          },
         },
         sessionResumption: params.resumptionHandle ? { handle: params.resumptionHandle } : {},
       },
@@ -87,16 +98,24 @@ export class Gemini38ExtendedThinkingController implements IGeminiModelControlle
     basePrompt: string,
     memoryContext = '',
     schedulerContext = '',
-    transcriptHistory = ''
+    transcriptHistory = '',
+    runtimeDirectives = ''
   ): string {
     const thinkingDirective =
-      '\n\n[DIRECTIVA DE DIÁLOGO Y RAZONAMIENTO EN VIVO (THINKING EXTENDIDO)]:\n' +
-      'Para saludos, peticiones cotidianas y diálogo normal, responde de inmediato con tu voz cálida y dulce sin demoras. ' +
-      'Al resolver problemas complejos o ejecutar herramientas de automatización, emite breves muletillas conversacionales ' +
-      '(como "a ver...", "veamos...", "déjame revisar...") para que Ariel sepa que estás procesando activamente mientras razonas en segundo plano. ' +
-      'Si una instrucción es ambigua o contradictoria, aclárala verbalmente antes de continuar.';
+      '<extended_thinking_directive model="gemini-3.8-live-extended-thinking">\n' +
+      '  <rule name="conversational_immediacy">Para saludos, peticiones cotidianas y diálogo normal, responde de inmediato con tu voz cálida y dulce sin demoras.</rule>\n' +
+      '  <rule name="fillers_during_reasoning">Al resolver problemas complejos o ejecutar herramientas de automatización, emite breves muletillas conversacionales (como "a ver...", "veamos...", "déjame revisar...") para que Ariel sepa que estás procesando activamente mientras razonas en segundo plano.</rule>\n' +
+      '  <rule name="clarification">Si una instrucción es ambigua o contradictoria, aclárala verbalmente antes de continuar.</rule>\n' +
+      '</extended_thinking_directive>';
 
-    return `${basePrompt}${memoryContext}${schedulerContext}${thinkingDirective}${transcriptHistory ? `\n\n${transcriptHistory}` : ''}`;
+    return assembleEnrichedPrompt(
+      basePrompt,
+      thinkingDirective,
+      memoryContext,
+      schedulerContext,
+      transcriptHistory,
+      runtimeDirectives
+    );
   }
 }
 

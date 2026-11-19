@@ -14,7 +14,10 @@ export interface AudioState {
   // --- Extended State ---
   isMuted: boolean; // Alias to isMicMuted
   availableAudioDevices: MediaDeviceInfo[];
+  availableInputDevices: MediaDeviceInfo[];
+  availableOutputDevices: MediaDeviceInfo[];
   currentAudioDeviceId: string;
+  currentAudioOutputDeviceId: string;
   soundFxEnabled: boolean;
   soundFxVolume: number;
 
@@ -34,25 +37,61 @@ export interface AudioState {
   setIsMuted: (muted: boolean) => void;
   toggleMute: () => void;
   setAudioDevices: (devices: MediaDeviceInfo[]) => void;
+  setAudioInputDevices: (devices: MediaDeviceInfo[]) => void;
+  setAudioOutputDevices: (devices: MediaDeviceInfo[]) => void;
   setAudioDeviceId: (id: string) => void;
+  setAudioOutputDeviceId: (id: string) => void;
   setSoundFxEnabled: (enabled: boolean) => void;
   setSoundFxVolume: (vol: number) => void;
 }
 
+const initialMicVolume = (() => {
+  if (typeof window === 'undefined') return 1.0;
+  try {
+    const saved = localStorage.getItem('cristi_mic_volume');
+    if (saved) {
+      const parsed = parseFloat(saved);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  } catch {}
+  return 1.0;
+})();
+
+const initialAudioDeviceId = (() => {
+  if (typeof window === 'undefined') return 'default';
+  try {
+    const saved = localStorage.getItem('cristi_audio_device_id');
+    if (saved) return saved;
+  } catch {}
+  return 'default';
+})();
+
+const initialAudioOutputDeviceId = (() => {
+  if (typeof window === 'undefined') return 'default';
+  try {
+    const saved = localStorage.getItem('cristi_audio_output_device_id');
+    if (saved) return saved;
+  } catch {}
+  return 'default';
+})();
+
 export const useAudioStore = create<AudioState>()((set, get) => ({
   // Core initial state
   isMicMuted: false,
-  micVolume: 1.0,
+  micVolume: initialMicVolume,
   speakerVolume: 1.0,
   lipSyncValue: 0,
   isSynthesizing: false,
-  activeInputDevice: 'default',
-  activeOutputDevice: 'default',
+  activeInputDevice: initialAudioDeviceId,
+  activeOutputDevice: initialAudioOutputDeviceId,
 
   // Extended initial state
   isMuted: false,
   availableAudioDevices: [],
-  currentAudioDeviceId: 'default',
+  availableInputDevices: [],
+  availableOutputDevices: [],
+  currentAudioDeviceId: initialAudioDeviceId,
+  currentAudioOutputDeviceId: initialAudioOutputDeviceId,
   soundFxEnabled: true,
   soundFxVolume: 1.0,
 
@@ -63,20 +102,52 @@ export const useAudioStore = create<AudioState>()((set, get) => ({
     set({ isMicMuted: next, isMuted: next });
     toastService.info(next ? 'Micrófono silenciado (Ctrl+Shift+M)' : 'Micrófono activado (Ctrl+Shift+M)');
   },
-  setMicVolume: (micVolume) => set({ micVolume: Math.max(0, Math.min(2, micVolume)) }),
+  setMicVolume: (micVolume) => {
+    const clamped = Math.max(0.1, Math.min(2.5, micVolume));
+    try {
+      if (typeof window !== 'undefined') localStorage.setItem('cristi_mic_volume', String(clamped));
+    } catch {}
+    set({ micVolume: clamped });
+  },
   setSpeakerVolume: (speakerVolume) => set({ speakerVolume: Math.max(0, Math.min(2, speakerVolume)) }),
-  setVolumes: (micVolume, speakerVolume) =>
+  setVolumes: (micVolume, speakerVolume) => {
+    const clamped = Math.max(0.1, Math.min(2.5, micVolume));
+    try {
+      if (typeof window !== 'undefined') localStorage.setItem('cristi_mic_volume', String(clamped));
+    } catch {}
     set({
-      micVolume: Math.max(0, Math.min(2, micVolume)),
+      micVolume: clamped,
       speakerVolume: Math.max(0, Math.min(2, speakerVolume)),
-    }),
+    });
+  },
   setLipSyncValue: (lipSyncValue) => set({ lipSyncValue: Math.max(0, Math.min(1, lipSyncValue)) }),
   setIsSynthesizing: (isSynthesizing) => set({ isSynthesizing }),
-  setActiveInputDevice: (activeInputDevice) =>
-    set({ activeInputDevice, currentAudioDeviceId: activeInputDevice }),
-  setActiveOutputDevice: (activeOutputDevice) => set({ activeOutputDevice }),
-  setDevices: (activeInputDevice, activeOutputDevice) =>
-    set({ activeInputDevice, activeOutputDevice, currentAudioDeviceId: activeInputDevice }),
+  setActiveInputDevice: (activeInputDevice) => {
+    try {
+      if (typeof window !== 'undefined') localStorage.setItem('cristi_audio_device_id', activeInputDevice);
+    } catch {}
+    set({ activeInputDevice, currentAudioDeviceId: activeInputDevice });
+  },
+  setActiveOutputDevice: (activeOutputDevice) => {
+    try {
+      if (typeof window !== 'undefined') localStorage.setItem('cristi_audio_output_device_id', activeOutputDevice);
+    } catch {}
+    set({ activeOutputDevice, currentAudioOutputDeviceId: activeOutputDevice });
+  },
+  setDevices: (activeInputDevice, activeOutputDevice) => {
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('cristi_audio_device_id', activeInputDevice);
+        localStorage.setItem('cristi_audio_output_device_id', activeOutputDevice);
+      }
+    } catch {}
+    set({
+      activeInputDevice,
+      activeOutputDevice,
+      currentAudioDeviceId: activeInputDevice,
+      currentAudioOutputDeviceId: activeOutputDevice
+    });
+  },
 
   // Extended Actions
   setIsMuted: (muted) => set({ isMuted: muted, isMicMuted: muted }),
@@ -85,8 +156,21 @@ export const useAudioStore = create<AudioState>()((set, get) => ({
     set({ isMuted: next, isMicMuted: next });
     toastService.info(next ? 'Micrófono silenciado (Ctrl+Shift+M)' : 'Micrófono activado (Ctrl+Shift+M)');
   },
-  setAudioDevices: (devices) => set({ availableAudioDevices: devices }),
-  setAudioDeviceId: (id) => set({ currentAudioDeviceId: id, activeInputDevice: id }),
+  setAudioDevices: (devices) => set({ availableAudioDevices: devices, availableInputDevices: devices }),
+  setAudioInputDevices: (devices) => set({ availableAudioDevices: devices, availableInputDevices: devices }),
+  setAudioOutputDevices: (devices) => set({ availableOutputDevices: devices }),
+  setAudioDeviceId: (id) => {
+    try {
+      if (typeof window !== 'undefined') localStorage.setItem('cristi_audio_device_id', id);
+    } catch {}
+    set({ currentAudioDeviceId: id, activeInputDevice: id });
+  },
+  setAudioOutputDeviceId: (id) => {
+    try {
+      if (typeof window !== 'undefined') localStorage.setItem('cristi_audio_output_device_id', id);
+    } catch {}
+    set({ currentAudioOutputDeviceId: id, activeOutputDevice: id });
+  },
   setSoundFxEnabled: (enabled) => set({ soundFxEnabled: enabled }),
   setSoundFxVolume: (vol) => set({ soundFxVolume: Math.max(0, Math.min(2, vol)) }),
 }));

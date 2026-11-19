@@ -4,6 +4,11 @@ import fs from 'fs';
 import { getAppRootDir } from './paths';
 
 let trayInstance: Tray | null = null;
+let updateTrayMenuFn: (() => void) | null = null;
+
+export function refreshTrayMenu(): void {
+  if (updateTrayMenuFn) updateTrayMenuFn();
+}
 
 function createProceduralTrayIcon(): Electron.NativeImage {
   const width = 24;
@@ -164,6 +169,8 @@ export function initTray(rootDir: string, callbacks: TrayCallbacks): Tray {
     }
   };
 
+  updateTrayMenuFn = updateMenu;
+
   updateMenu();
 
   const handleShowFocus = () => {
@@ -187,5 +194,6 @@ export function destroyTray(): void {
       trayInstance.destroy();
     } catch (_) {}
     trayInstance = null;
+    updateTrayMenuFn = null;
   }
 }

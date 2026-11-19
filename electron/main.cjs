@@ -56,10 +56,7 @@ function ensureCompiled() {
           outfile: compiledMainPath,
           external: [
             'electron',
-            'prism-media',
-            '@modelcontextprotocol/sdk',
-            'node:sqlite',
-            'playwright-core'
+            'zod'
           ],
           sourcemap: 'inline'
         });

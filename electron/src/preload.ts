@@ -15,7 +15,7 @@ export type { ElectronApiBridge };
 export const electronBridgeApi: ElectronApiBridge = {
   isElectron: true,
   credentialStatus: () => ipcRenderer.invoke('credential-status'),
-  requestLiveToken: model => ipcRenderer.invoke('live-token', model),
+  requestLiveToken: (model) => ipcRenderer.invoke('live-token', model),
   geminiGenerate: (model, body) => ipcRenderer.invoke('gemini-generate', model, body),
   systemExecute: request => ipcRenderer.invoke('system-execute', request),
   approveWorkspace: () => ipcRenderer.invoke('approve-workspace'),
@@ -73,6 +73,7 @@ export const electronBridgeApi: ElectronApiBridge = {
   setClipboardText: (text: string) => ipcRenderer.invoke(IPC_CHANNELS.SET_CLIPBOARD_TEXT, text),
   showNotification: (payload: { title?: string; body?: string }) => ipcRenderer.invoke(IPC_CHANNELS.SHOW_NOTIFICATION, payload),
   sendComputerInput: (payload: any) => ipcRenderer.invoke('computer-input', payload),
+  computerAction: (payload: any) => ipcRenderer.invoke('computer-input', payload),
   executeTerminalCommand: (command: string, cwd?: string, timeoutMs?: number) => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_EXECUTE_COMMAND, { command, cwd, timeoutMs }),
 
   // ── Security & Secrets ────────────────────────────────────────────────────
@@ -81,17 +82,11 @@ export const electronBridgeApi: ElectronApiBridge = {
 
   // ── Screen Capture ─────────────────────────────────────────────────────────
   captureScreenNative: (request?: ScreenRegion | ScreenCaptureRequest | null) => ipcRenderer.invoke(IPC_CHANNELS.CAPTURE_SCREEN_NATIVE, request),
-
-  // ── Memory ────────────────────────────────────────────────────────────────
-  memoryLoad: () => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_LOAD),
-  memorySave: (memories: Record<string, unknown>[]) => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_SAVE, memories),
+  captureScreenFresh: () => ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_CAPTURE_SCREEN_FRESH),
 
   // ── Subwindows ────────────────────────────────────────────────────────────
   openSettingsWindow: () => ipcRenderer.invoke(IPC_CHANNELS.OPEN_SETTINGS_WINDOW),
   closeSettingsWindow: () => ipcRenderer.invoke(IPC_CHANNELS.CLOSE_SETTINGS_WINDOW),
-  openCameraWindow: () => ipcRenderer.invoke(IPC_CHANNELS.OPEN_CAMERA_WINDOW),
-  closeCameraWindow: () => ipcRenderer.invoke(IPC_CHANNELS.CLOSE_CAMERA_WINDOW),
-  isCameraWindowOpen: () => ipcRenderer.invoke(IPC_CHANNELS.IS_CAMERA_WINDOW_OPEN),
   openTelemetryWindow: () => ipcRenderer.invoke(IPC_CHANNELS.OPEN_TELEMETRY_WINDOW),
   closeTelemetryWindow: () => ipcRenderer.invoke(IPC_CHANNELS.CLOSE_TELEMETRY_WINDOW),
   reportTelemetry: (snapshot: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.TELEMETRY_REPORT, snapshot),
@@ -106,21 +101,6 @@ export const electronBridgeApi: ElectronApiBridge = {
       } catch (_) {}
     };
   },
-  onCameraWindowState: (callback: (data: unknown) => void) => {
-    if (typeof callback !== 'function') return () => {};
-    const listener = (_event: IpcRendererEvent, data: unknown) => callback(data);
-    ipcRenderer.on('camera-window-state', listener);
-    return () => {
-      try {
-        ipcRenderer.removeListener('camera-window-state', listener);
-      } catch (_) {}
-    };
-  },
-
-  // ── MCP ───────────────────────────────────────────────────────────────────
-  mcpConnect: (config: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.MCP_CONNECT, config),
-  mcpCallTool: (payload: Record<string, unknown>) => ipcRenderer.invoke(IPC_CHANNELS.MCP_CALL_TOOL, payload),
-  mcpDisconnect: (serverId: string) => ipcRenderer.invoke(IPC_CHANNELS.MCP_DISCONNECT, serverId),
 
   // ── Updater ───────────────────────────────────────────────────────────────
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.CHECK_FOR_UPDATES),
@@ -212,30 +192,6 @@ export const electronBridgeApi: ElectronApiBridge = {
       } catch (_) {}
     };
   },
-
-  // ── Brave Browser & Playwright Automation ─────────────────────────────────
-  browserNavigate: (options: { url: string; timeoutMs?: number }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_NAVIGATE, options),
-  browserSearch: (options: { query: string; engine?: 'google' | 'brave' | 'duckduckgo' }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_SEARCH, options),
-  browserPlayYouTube: (options: { query: string; autoPlay?: boolean; timeoutMs?: number }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_PLAY_YOUTUBE, options),
-  browserMediaControl: (options: { action: string; value?: number }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_MEDIA_CONTROL, options),
-  browserClick: (options: { selector: string; timeoutMs?: number }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CLICK, options),
-  browserType: (options: { selector: string; text: string; pressEnter?: boolean; timeoutMs?: number }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_TYPE, options),
-  browserSnapshot: (options?: { maxChars?: number }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_SNAPSHOT, options),
-  browserTakeScreenshot: (options?: { fullPage?: boolean }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_TAKE_SCREENSHOT, options),
-  browserEvaluate: (options: { script: string }) =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_EVALUATE, options),
-  browserClose: () =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CLOSE),
-  browserGetStatus: () =>
-    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_GET_STATUS),
 };
 
 // Expose on window.electron, window.electronBridge, and window.electronAPI for universal compatibility

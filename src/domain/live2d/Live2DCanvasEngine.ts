@@ -115,10 +115,10 @@ export class Live2DCanvasEngine {
         // Calidad nativa con soporte ultra nítido para pantallas HiDPI / 4K (hasta 2.0)
         const renderRes = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2.0);
 
-        const canvasWidth = this.options.width || 640;
-        const canvasHeight = this.options.height || 920;
+        const canvasWidth = this.options.width || 700;
+        const canvasHeight = this.options.height || 940;
 
-        // 2. Crear PIXI Application limitada estrictamente a las dimensiones del avatar (ahorro radical DWM)
+        // 2. Crear PIXI Application limitada a las dimensiones del avatar (ahorro radical DWM)
         this.app = new PIXI.Application({
           width: canvasWidth,
           height: canvasHeight,
@@ -133,10 +133,10 @@ export class Live2DCanvasEngine {
           powerPreference: 'high-performance'
         });
 
-        // Conectar AdaptiveTicker para regulación estricta de FPS (60fps activo -> 24fps reposo -> 0fps en background)
+        // Conectar AdaptiveTicker para regulación de 60 FPS fluido y suspensión a 0 FPS
         this.ticker = new AdaptiveTicker({
           activeFps: 60,
-          idleFps: 24,
+          idleFps: 60,
           inactivityThresholdMs: 3000,
           autoListenDom: false,
           targetElement: null
@@ -273,6 +273,50 @@ export class Live2DCanvasEngine {
         }
       }
   }
+  pause(): void {
+    if (this.disposed) return;
+    this.ticker?.setBudget('suspended');
+    this.ticker?.setLive2dVisible(false);
+    try {
+      this.app?.ticker?.stop();
+    } catch (_) {}
+    const canvasEl = this.app?.view as HTMLCanvasElement | undefined;
+    if (canvasEl) {
+      canvasEl.style.display = 'none';
+    }
+  }
+
+  resume(): void {
+    if (this.disposed || !this.app) return;
+    const canvasEl = this.app?.view as HTMLCanvasElement | undefined;
+    if (canvasEl) {
+      canvasEl.style.display = 'block';
+    }
+    this.ticker?.setLive2dVisible(true);
+    this.ticker?.setBudget('active');
+    try {
+      if (!this.app.ticker.started) {
+        this.app.ticker.start();
+      }
+    } catch (_) {}
+    if (this.model) {
+      this.options.applyLayout(this.model, this.app);
+      this.options.syncHitTargetBounds();
+    }
+  }
+
+  resize(width: number, height: number): void {
+    if (this.disposed || !this.app) return;
+    const targetW = Math.max(100, Math.round(width));
+    const targetH = Math.max(100, Math.round(height));
+    if (this.app.screen.width === targetW && this.app.screen.height === targetH) return;
+    try {
+      this.app.renderer.resize(targetW, targetH);
+    } catch (err) {
+      logger.warn('Live2D', `Error al redimensionar renderer WebGL a ${targetW}x${targetH}`, err);
+    }
+  }
+
   destroy(): void {
     if (this.disposed) return;
     this.disposed = true;

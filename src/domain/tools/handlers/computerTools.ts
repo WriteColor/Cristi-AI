@@ -201,6 +201,5 @@ export const computerActionHandler: IToolHandler = {
   }
 };
 
-export const computerTools: IToolHandler[] = [
-  computerActionHandler
-];
+export { computerInputHandler, computerInputTools } from './computerInputTools';
+export const computerTools: IToolHandler[] = [];

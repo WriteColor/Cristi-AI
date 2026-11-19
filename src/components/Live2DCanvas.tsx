@@ -98,6 +98,7 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
   const adapterRef = useRef<any>(null);
   const controllerRef = useRef<any>(null);
   const adaptiveTickerRef = useRef<AdaptiveTicker | null>(null);
+  const engineRef = useRef<Live2DCanvasEngine | null>(null);
   const runtimeBudget = useTelemetryStore((s) => s.runtimeBudget);
 
   // ── State ──────────────────────────────────────────────────────────────────
@@ -106,13 +107,20 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
   const [isDragging, setIsDragging] = useState(false);
   const [modelReady, setModelReady] = useState(false); // controla visibilidad del hitTarget
 
-  // ── Dimensiones dedicadas del Canvas de Pixi.js (Mitigación radical de carga en Windows DWM) ──
-  const AVATAR_STAGE_WIDTH = 640;
-  const AVATAR_STAGE_HEIGHT = 920;
+  // ── Dimensiones adaptativas del Canvas de Pixi.js (mitigación de carga en Windows DWM) ──
+  const BASE_STAGE_WIDTH = 700;
+  const BASE_STAGE_HEIGHT = 940;
+
+  const [stageDimensions, setStageDimensions] = useState<{ width: number; height: number }>({
+    width: BASE_STAGE_WIDTH,
+    height: BASE_STAGE_HEIGHT
+  });
+  const stageDimensionsRef = useRef(stageDimensions);
+  stageDimensionsRef.current = stageDimensions;
 
   const [avatarPos, setAvatarPos] = useState<{ x: number; y: number }>(() => {
-    const initialX = typeof window !== 'undefined' ? Math.max(0, Math.round((window.innerWidth - 640) * 0.5)) : 300;
-    const initialY = typeof window !== 'undefined' ? Math.max(0, Math.round(window.innerHeight - 920)) : 100;
+    const initialX = typeof window !== 'undefined' ? Math.max(0, Math.round((window.innerWidth - BASE_STAGE_WIDTH) * 0.5)) : 300;
+    const initialY = typeof window !== 'undefined' ? Math.max(0, Math.round(window.innerHeight - BASE_STAGE_HEIGHT)) : 100;
     return { x: initialX, y: initialY };
   });
   const avatarPosRef = useRef(avatarPos);
@@ -142,9 +150,7 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
     !live2dVisible ||
     isZenMode ||
     isWindowPaused ||
-    isDocHidden ||
-    runtimeBudget?.profile === 'background' ||
-    runtimeBudget?.live2d.recommendedFps === 0;
+    isDocHidden;
 
   const isAvatarActive = isSpeaking || isDragging || lipSyncValue > 0.01;
   const isSuspendedRef = useRef(isSuspended);
@@ -208,26 +214,85 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
     } catch (_) {}
   }, []);
 
-  // ── Layout & Framing ───────────────────────────────────────────────────────
+  // ── Layout, Framing y Expansión Dinámica del Canvas ────────────────────────
   const applyLayout = useCallback((model: any, app: PIXI.Application, mode = viewModeRef.current) => {
     if (!model || !app?.screen) return;
-    const stageW = app.screen.width || AVATAR_STAGE_WIDTH;
-    const stageH = app.screen.height || AVATAR_STAGE_HEIGHT;
     const origH = model.internalModel?.originalHeight || 2000;
+    const origW = model.internalModel?.originalWidth || 1500;
 
-    let baseScale: number;
-    if (mode === 'torso') {
-      baseScale = (stageH * 1.55) / origH;
-      model.scale.set(baseScale * scaleRef.current);
-      model.x = (stageW - model.width) * 0.5;
-      model.y = stageH * 0.08;
-    } else {
-      baseScale = (stageH * 0.90) / origH;
-      model.scale.set(baseScale * scaleRef.current);
-      model.x = (stageW - model.width) * 0.5;
-      model.y = stageH * 0.05;
-    }
+    // Escala base normalizada referenciada a la altura estándar (evita ciclo recursivo)
+    const baseScale = mode === 'torso'
+      ? (BASE_STAGE_HEIGHT * 1.55) / origH
+      : (BASE_STAGE_HEIGHT * 0.90) / origH;
     baseScaleRef.current = baseScale;
+
+    const currentScale = scaleRef.current;
+    model.scale.set(baseScale * currentScale);
+
+    // Calcular dimensiones requeridas para alojar holgadamente al modelo sin recortarlo
+    const modelW = model.width > 10 ? model.width : (origW * baseScale * currentScale);
+    const modelH = model.height > 10 ? model.height : (origH * baseScale * currentScale);
+
+    const maxScreenW = typeof window !== 'undefined' ? window.innerWidth : 1920;
+    const maxScreenH = typeof window !== 'undefined' ? window.innerHeight : 1080;
+
+    // Margen de seguridad para brazos, accesorios, inclinaciones de cabeza y gestos
+    const PADDING_X = 96;
+    const PADDING_Y = 64;
+
+    // Cuantizar a múltiplos de 32 para minimizar reallocaciones de buffers WebGL
+    const neededW = Math.ceil((modelW + PADDING_X) / 32) * 32;
+    const neededH = mode === 'torso'
+      ? Math.ceil(Math.min(BASE_STAGE_HEIGHT * Math.max(1.0, currentScale * 0.85), maxScreenH) / 32) * 32
+      : Math.ceil((modelH + PADDING_Y) / 32) * 32;
+
+    const targetW = Math.min(maxScreenW, Math.max(BASE_STAGE_WIDTH, neededW));
+    const targetH = Math.min(maxScreenH, Math.max(BASE_STAGE_HEIGHT, neededH));
+
+    const prevW = stageDimensionsRef.current.width;
+    const prevH = stageDimensionsRef.current.height;
+
+    // Redimensionar el renderizador WebGL y el contenedor si las dimensiones cambiaron
+    if (targetW !== prevW || targetH !== prevH) {
+      stageDimensionsRef.current = { width: targetW, height: targetH };
+      setStageDimensions({ width: targetW, height: targetH });
+
+      if (containerRef.current) {
+        containerRef.current.style.width = `${targetW}px`;
+        containerRef.current.style.height = `${targetH}px`;
+      }
+      engineRef.current?.resize(targetW, targetH);
+
+      // Preservar punto focal en pantalla: centrado horizontal y anclaje inferior
+      const deltaW = targetW - prevW;
+      const deltaH = targetH - prevH;
+
+      const currentPos = avatarPosRef.current;
+      const newX = Math.round(currentPos.x - deltaW * 0.5);
+      const newY = Math.round(currentPos.y - deltaH);
+
+      const clampedX = Math.max(0, Math.min(newX, maxScreenW - targetW));
+      const clampedY = Math.max(0, Math.min(newY, maxScreenH - targetH));
+
+      avatarPosRef.current = { x: clampedX, y: clampedY };
+      setAvatarPos({ x: clampedX, y: clampedY });
+      if (containerRef.current) {
+        containerRef.current.style.left = `${clampedX}px`;
+        containerRef.current.style.top = `${clampedY}px`;
+      }
+    }
+
+    // Centrar el modelo dentro del canvas para garantizar visibilidad total sin cortes
+    const stageW = app.screen.width || targetW;
+    const stageH = app.screen.height || targetH;
+
+    model.x = Math.round((stageW - model.width) * 0.5);
+    if (mode === 'torso') {
+      model.y = Math.round(stageH * 0.08);
+    } else {
+      model.y = Math.round(stageH * 0.05);
+    }
+
     syncHitTargetBounds();
   }, [syncHitTargetBounds]);
 
@@ -238,28 +303,37 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
     const engine = new Live2DCanvasEngine({
       container: containerRef.current,
       modelId,
-      width: AVATAR_STAGE_WIDTH,
-      height: AVATAR_STAGE_HEIGHT,
+      width: stageDimensionsRef.current.width,
+      height: stageDimensionsRef.current.height,
       applyLayout: (model, app) => applyLayout(model, app, viewModeRef.current),
       syncHitTargetBounds,
       onResources: current => {
+        engineRef.current = engine;
         pixiAppRef.current = current.app; modelRef.current = current.model;
         adapterRef.current = current.adapter; controllerRef.current = current.controller;
         adaptiveTickerRef.current = current.ticker;
-        if (isSuspendedRef.current) {
+        if (!live2dVisible || isSuspendedRef.current) {
           current.ticker?.setBudget('suspended');
-        } else if (isAvatarActiveRef.current) {
-          current.ticker?.setBudget('active');
+          current.ticker?.setLive2dVisible(false);
+          try { current.app?.ticker?.stop(); } catch (_) {}
+          if (containerRef.current) containerRef.current.style.display = 'none';
         } else {
-          current.ticker?.setBudget('idle');
+          current.ticker?.setBudget('active');
         }
       },
-      onReady: () => { setIsLoading(false); setModelReady(true); },
+      onReady: () => {
+        setIsLoading(false);
+        if (live2dVisible) {
+          setModelReady(true);
+        }
+      },
       onError: error => { setLoadError(error); setIsLoading(false); }
     });
+    engineRef.current = engine;
     void engine.start();
     return () => {
       engine.destroy();
+      engineRef.current = null;
       adaptiveTickerRef.current?.destroy();
       if (pixiAppRef.current) {
         try {
@@ -322,14 +396,34 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
 
   useEffect(() => {
     adaptiveTickerRef.current?.setLive2dVisible(live2dVisible);
-  }, [live2dVisible]);
+    if (!live2dVisible) {
+      engineRef.current?.pause();
+      if (containerRef.current) {
+        containerRef.current.style.display = 'none';
+      }
+      setModelReady(false);
+      clickThroughService.unregisterHitbox('live2d');
+    } else {
+      if (containerRef.current) {
+        containerRef.current.style.display = 'block';
+      }
+      engineRef.current?.resume();
+      if (modelRef.current && pixiAppRef.current) {
+        applyLayout(modelRef.current, pixiAppRef.current, viewModeRef.current);
+      }
+      setModelReady(true);
+      syncHitTargetBounds();
+    }
+  }, [live2dVisible, applyLayout, syncHitTargetBounds]);
 
   // ── Redimensionamiento ────────────────────────────────────────────────────
   useEffect(() => {
     const handleResize = () => {
       if (typeof window !== 'undefined') {
-        const maxX = Math.max(0, window.innerWidth - AVATAR_STAGE_WIDTH);
-        const maxY = Math.max(0, window.innerHeight - AVATAR_STAGE_HEIGHT);
+        const curW = stageDimensionsRef.current.width;
+        const curH = stageDimensionsRef.current.height;
+        const maxX = Math.max(0, window.innerWidth - curW);
+        const maxY = Math.max(0, window.innerHeight - curH);
         const clampedX = Math.min(avatarPosRef.current.x, maxX);
         const clampedY = Math.min(avatarPosRef.current.y, maxY);
         if (clampedX !== avatarPosRef.current.x || clampedY !== avatarPosRef.current.y) {
@@ -467,19 +561,27 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
     e.preventDefault();
     adaptiveTickerRef.current?.reportActivity('wheel');
     const model = modelRef.current;
-    if (!model) return;
+    const app = pixiAppRef.current;
+    if (!model || !app) return;
 
-    const delta = e.deltaY > 0 ? -0.05 : 0.05;
-    scaleRef.current = Math.max(0.3, Math.min(3.0, scaleRef.current + delta));
-    model.scale.set(baseScaleRef.current * scaleRef.current);
+    const delta = e.deltaY > 0 ? -0.06 : 0.06;
+    const nextScale = Math.max(0.35, Math.min(3.0, Number((scaleRef.current + delta).toFixed(2))));
+    if (nextScale === scaleRef.current) return;
+    scaleRef.current = nextScale;
 
-    if (wheelRafId.current === null) {
-      wheelRafId.current = requestAnimationFrame(() => {
-        syncHitTargetBounds();
-        wheelRafId.current = null;
-      });
+    applyLayout(model, app, viewModeRef.current);
+  }, [applyLayout]);
+
+  const handleDoubleClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    adaptiveTickerRef.current?.reportActivity('double_click');
+    soundFxService.playClick();
+    scaleRef.current = 1.0;
+    if (modelRef.current && pixiAppRef.current) {
+      applyLayout(modelRef.current, pixiAppRef.current, viewModeRef.current);
     }
-  }, [syncHitTargetBounds]);
+  }, [applyLayout]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -493,9 +595,12 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
   useImperativeHandle(ref, () => ({
     reapplyLayout: () => {
       if (typeof window !== 'undefined') {
+        scaleRef.current = 1.0;
+        const curW = stageDimensionsRef.current.width;
+        const curH = stageDimensionsRef.current.height;
         const defaultPos = {
-          x: Math.max(0, Math.round((window.innerWidth - AVATAR_STAGE_WIDTH) * 0.5)),
-          y: Math.max(0, Math.round(window.innerHeight - AVATAR_STAGE_HEIGHT))
+          x: Math.max(0, Math.round((window.innerWidth - curW) * 0.5)),
+          y: Math.max(0, Math.round(window.innerHeight - curH))
         };
         avatarPosRef.current = defaultPos;
         setAvatarPos(defaultPos);
@@ -540,15 +645,15 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
       className="relative w-full h-full select-none overflow-hidden"
       style={{ pointerEvents: 'none' }}
     >
-      {/* Canvas WebGL — limitado estrictamente a las dimensiones del avatar */}
+      {/* Canvas WebGL — dinámico y responsivo con el zoom del avatar */}
       <div
         ref={containerRef}
         style={{
           position: 'absolute',
           left: `${avatarPos.x}px`,
           top: `${avatarPos.y}px`,
-          width: `${AVATAR_STAGE_WIDTH}px`,
-          height: `${AVATAR_STAGE_HEIGHT}px`,
+          width: `${stageDimensions.width}px`,
+          height: `${stageDimensions.height}px`,
           pointerEvents: 'none'
         }}
       />
@@ -569,6 +674,7 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
         onPointerMove={modelReady ? handlePointerMove : undefined}
         onPointerUp={modelReady ? handlePointerUp : undefined}
         onPointerCancel={modelReady ? handlePointerUp : undefined}
+        onDoubleClick={modelReady ? handleDoubleClick : undefined}
         onContextMenu={modelReady ? handleContextMenu : undefined}
         onWheel={modelReady ? handleWheel : undefined}
         className={`absolute z-10 bg-transparent ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
@@ -579,7 +685,7 @@ export const Live2DCanvas = React.memo(forwardRef<Live2DCanvasRef, Live2DCanvasP
           height: '100px',
           pointerEvents: modelReady ? 'auto' : 'none',
         }}
-        title="Arrastra a Cristi • Rueda para escalar • Clic derecho para menú"
+        title="Arrastra a Cristi • Rueda para zoom responsivo • Doble clic para restablecer • Clic derecho para menú"
       />
 
       {/* Indicador de Carga */}

@@ -26,8 +26,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { electronBridge } from './services/desktop/ElectronBridge';
-import { memoryService } from './domain/integrations/memory/MemoryService';
-import { detectMusicMood } from './mcp/servers/spotify/SpotifyEmotionBridge';
+import { detectMusicMood } from './domain/media/SpotifyEmotionBridge';
 import { sessionTranscriptBuffer, type DialogueTurn } from './domain/gemini/SessionTranscriptBuffer';
 import './index.css';
 
@@ -172,12 +171,6 @@ function formatLatency(ms?: number): string {
 }
 
 function getStoredMemoryCount(): number {
-  try {
-    const mems = memoryService.getAllMemories();
-    if (Array.isArray(mems) && mems.length > 0) return mems.length;
-  } catch {
-    // fallback to localStorage
-  }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const stored = window.localStorage.getItem('cristi_ai_memories_v2');

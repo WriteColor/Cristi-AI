@@ -5,11 +5,17 @@
  * Enforces reinforced system prompt against assumptions, hallucination, and enforces active clarification.
  */
 
-import type { IGeminiModelController, ControllerSetupParams } from './GeminiModelController';
+import {
+  type IGeminiModelController,
+  type ControllerSetupParams,
+  assembleEnrichedPrompt,
+  DEFAULT_CONTEXT_WINDOW_COMPRESSION,
+} from './GeminiModelController';
 
 export class Gemini25NativeAudioController implements IGeminiModelController {
   public readonly family = 'gemini-2.5-native-audio' as const;
   public readonly supportsThinking = false;
+  public readonly supportsFullSessionClientContent = false;
   public readonly streamingMediaFormat = 'mediaChunks' as const;
 
   public buildSetupMessage(params: ControllerSetupParams): Record<string, unknown> {
@@ -30,6 +36,8 @@ export class Gemini25NativeAudioController implements IGeminiModelController {
             thinkingBudget: 0,
           },
         },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         systemInstruction: {
           parts: [{ text: params.systemPrompt }],
         },
@@ -39,10 +47,16 @@ export class Gemini25NativeAudioController implements IGeminiModelController {
           activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
           automaticActivityDetection: {
             disabled: false,
+            startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+            silenceDurationMs: 800,
+            prefixPaddingMs: 300,
           },
         },
         contextWindowCompression: {
-          slidingWindow: {},
+          triggerTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.triggerTokens,
+          slidingWindow: {
+            targetTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.slidingWindow.targetTokens,
+          },
         },
         sessionResumption: params.resumptionHandle ? { handle: params.resumptionHandle } : {},
       },
@@ -85,16 +99,24 @@ export class Gemini25NativeAudioController implements IGeminiModelController {
     basePrompt: string,
     memoryContext = '',
     schedulerContext = '',
-    transcriptHistory = ''
+    transcriptHistory = '',
+    runtimeDirectives = ''
   ): string {
     const clarificationDirective =
-      '\n\n[DIRECTIVA DE CLARIFICACIÓN ACTIVA Y ANTI-ALUCINACIÓN (MODELO NO-THINKING)]:\n' +
-      'Operas sin un motor de pensamiento extendido en segundo plano. Tienes ESTRICTAMENTE PROHIBIDO inventar información, ' +
-      'asumir intenciones no expresadas, adivinar rutas de archivo, comandos o títulos de canciones. ' +
-      'Si una petición del usuario es ambigua, incompleta o contradictoria, PREGUNTA amablemente antes de intentar responder o ejecutar herramientas a ciegas. ' +
-      'Si no cuentas con datos o la imagen no es nítida, reconócelo con naturalidad sin inventar.';
+      '<clarification_directive model="gemini-2.5-flash-native-audio">\n' +
+      '  <rule name="anti_hallucination">Operas sin un motor de pensamiento extendido en segundo plano. Tienes ESTRICTAMENTE PROHIBIDO inventar información, asumir intenciones no expresadas, adivinar rutas de archivo, comandos o títulos de canciones.</rule>\n' +
+      '  <rule name="clarify_on_ambiguity">Si una petición del usuario es ambigua, incompleta o contradictoria, PREGUNTA amablemente antes de intentar responder o ejecutar herramientas a ciegas.</rule>\n' +
+      '  <rule name="factual_humility">Si no cuentas con datos o la imagen no es nítida, reconócelo con naturalidad sin inventar.</rule>\n' +
+      '</clarification_directive>';
 
-    return `${basePrompt}${memoryContext}${schedulerContext}${clarificationDirective}${transcriptHistory ? `\n\n${transcriptHistory}` : ''}`;
+    return assembleEnrichedPrompt(
+      basePrompt,
+      clarificationDirective,
+      memoryContext,
+      schedulerContext,
+      transcriptHistory,
+      runtimeDirectives
+    );
   }
 }
 

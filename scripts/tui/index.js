@@ -3,15 +3,16 @@ import readline from 'node:readline';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { drawBox, drawRow, COLORS } from './box.js';
+import { drawBox, drawRow, COLORS, getTerminalWidth } from './box.js';
 import { padCenter } from './stringWidth.js';
 import { runFullDiagnostics } from './diagnostics.js';
-import { compileWasapiHelper, compileInputHelper, compileElectron, cleanArtifacts, runPostInstall } from './actions.js';
+import { compileInputHelper, compileElectron, cleanArtifacts, runPostInstall } from './actions.js';
 
-export const WIDTH = 76;
+export const WIDTH = getTerminalWidth();
 
-export function renderBanner(width = WIDTH) {
-  const innerWidth = width - 2;
+export function renderBanner(width) {
+  const targetWidth = width || getTerminalWidth();
+  const innerWidth = targetWidth - 2;
   const rawArt = [
     '   ██████╗██████╗ ██╗███████╗████████╗██╗     █████╗ ██╗',
     '  ██╔════╝██╔══██╗██║██╔════╝╚══██╔══╝██║    ██╔══██╗██║',
@@ -26,17 +27,18 @@ export function renderBanner(width = WIDTH) {
   );
   lines.push('---');
   lines.push(padCenter(`${COLORS.cyan}CENTRO DE CONTROL, INSTALACIÓN Y DIAGNÓSTICO DEL ENTORNO${COLORS.reset}`, innerWidth));
-  lines.push(padCenter(`${COLORS.gray}Versión 1.0.0 • Entorno Windows x64 • Node ${process.version}${COLORS.reset}`, innerWidth));
+  lines.push(padCenter(`${COLORS.gray}Versión 1.1.0 • Windows x64 • Node ${process.version}${COLORS.reset}`, innerWidth));
 
   return drawBox({
     title: 'CRISTI AI COMPANION',
-    width,
+    width: targetWidth,
     lines,
     borderColor: COLORS.magenta
   });
 }
 
-export function renderDiagnosticsBox(report, width = WIDTH) {
+export function renderDiagnosticsBox(report, width) {
+  const targetWidth = width || getTerminalWidth();
   const lines = [];
   for (const item of report.items) {
     let tag = '';
@@ -45,35 +47,32 @@ export function renderDiagnosticsBox(report, width = WIDTH) {
     else tag = `${COLORS.red}[FAIL]${COLORS.reset}`;
 
     const left = `${tag} ${COLORS.bold}${item.name}${COLORS.reset}`;
-    let details = item.details;
-    if (item.id === 'wasapi' && details === 'native/CristiWasapiLoopback.exe compilado') {
-      details = 'CristiWasapiLoopback.exe compilado';
-    }
-    const right = `${COLORS.gray}${details}${COLORS.reset}`;
-    lines.push(drawRow(left, right, width));
+    const right = `${COLORS.gray}${item.details}${COLORS.reset}`;
+    lines.push(drawRow(left, right, targetWidth));
   }
 
   return drawBox({
     title: 'ESTADO Y SALUD DEL ENTORNO',
-    width,
+    width: targetWidth,
     lines,
     borderColor: COLORS.cyan
   });
 }
 
-export function renderMenuBox(width = WIDTH) {
+export function renderMenuBox(width) {
+  const targetWidth = width || getTerminalWidth();
   const options = [
-    `${COLORS.bold}${COLORS.white} [1]${COLORS.reset}  ${COLORS.cyan}Preparar Entorno Completo${COLORS.reset} (WASAPI, CristiInput, Electron & Verificación)`,
+    `${COLORS.bold}${COLORS.white} [1]${COLORS.reset}  ${COLORS.cyan}Preparar Entorno Completo${COLORS.reset} (CristiInput, Electron & Verificación)`,
     `${COLORS.bold}${COLORS.white} [2]${COLORS.reset}  ${COLORS.green}Recompilar Procesos de Electron${COLORS.reset} (esbuild main & preloads)`,
     `${COLORS.bold}${COLORS.white} [3]${COLORS.reset}  ${COLORS.yellow}Limpiar Cachés y Builds Locales${COLORS.reset} (dist, release, electron/dist)`,
-    `${COLORS.bold}${COLORS.white} [4]${COLORS.reset}  ${COLORS.magenta}Re-auditar Salud del Entorno${COLORS.reset} (análisis en tiempo real)`,
+    `${COLORS.bold}${COLORS.white} [4]${COLORS.reset}  ${COLORS.magenta}Re-auditar Salud del Entorno en Tiempo Real${COLORS.reset} (ejecutar auditoría en vivo)`,
     `${COLORS.bold}${COLORS.white} [5]${COLORS.reset}  ${COLORS.white}Iniciar Aplicación en Desarrollo${COLORS.reset} (pnpm dev)`,
     `${COLORS.bold}${COLORS.white} [0]${COLORS.reset}  ${COLORS.gray}Salir${COLORS.reset}`
   ];
 
   return drawBox({
     title: 'ACCIONES DISPONIBLES',
-    width,
+    width: targetWidth,
     lines: options,
     borderColor: COLORS.white
   });
@@ -82,7 +81,7 @@ export function renderMenuBox(width = WIDTH) {
 export function waitPrompt() {
   return new Promise((resolve) => {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(` ${COLORS.gray}Presiona ENTER para continuar...${COLORS.reset}`, () => {
+    rl.question(`\n ${COLORS.gray}Presiona ENTER para volver al menú principal...${COLORS.reset}`, () => {
       rl.close();
       resolve();
     });
@@ -93,13 +92,14 @@ export async function showInteractive() {
   if (process.stdout.isTTY) {
     console.clear();
   }
-  console.log(renderBanner());
+  const currentWidth = getTerminalWidth();
+  console.log(renderBanner(currentWidth));
   console.log('');
 
   const report = await runFullDiagnostics();
-  console.log(renderDiagnosticsBox(report));
+  console.log(renderDiagnosticsBox(report, currentWidth));
   console.log('');
-  console.log(renderMenuBox());
+  console.log(renderMenuBox(currentWidth));
   console.log('');
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -108,25 +108,53 @@ export async function showInteractive() {
     const choice = answer.trim();
 
     if (choice === '1') {
-      console.log(`\n${COLORS.cyan}→ Ejecutando preparación de entorno...${COLORS.reset}`);
-      compileWasapiHelper();
-      compileInputHelper();
+      console.log(`\n${COLORS.cyan}═════════════════════════════════════════════════════════════${COLORS.reset}`);
+      console.log(`  ${COLORS.bold}${COLORS.white}PREPARACIÓN INTEGRAL DEL ENTORNO CRISTI AI${COLORS.reset}`);
+      console.log(`${COLORS.cyan}═════════════════════════════════════════════════════════════${COLORS.reset}\n`);
+
+      process.stdout.write(`  [1/2] Compilando helper de entrada Windows (C#)... `);
+      const input = compileInputHelper();
+      console.log(input ? `${COLORS.green}OK${COLORS.reset}` : `${COLORS.yellow}Omitido${COLORS.reset}`);
+
+      process.stdout.write(`  [2/2] Compilando procesos de Electron (esbuild)... `);
       compileElectron();
-      console.log(`${COLORS.green}✓ Entorno preparado exitosamente.${COLORS.reset}\n`);
+      console.log(`${COLORS.green}OK${COLORS.reset}`);
+
+      console.log(`\n${COLORS.green}✓ Entorno preparado y optimizado exitosamente.${COLORS.reset}`);
       await waitPrompt();
       showInteractive();
     } else if (choice === '2') {
-      console.log(`\n${COLORS.cyan}→ Recompilando Electron...${COLORS.reset}`);
+      console.log(`\n${COLORS.cyan}→ Compilando procesos de Electron (main y preloads)...${COLORS.reset}`);
       compileElectron();
-      console.log(`${COLORS.green}✓ Procesos compilados.${COLORS.reset}\n`);
+      console.log(`${COLORS.green}✓ Procesos de Electron recompilados exitosamente.${COLORS.reset}`);
       await waitPrompt();
       showInteractive();
     } else if (choice === '3') {
+      console.log(`\n${COLORS.yellow}→ Limpiando directorios de compilación y cachés...${COLORS.reset}`);
       cleanArtifacts();
-      console.log(`${COLORS.green}✓ Archivos temporales eliminados.${COLORS.reset}\n`);
+      console.log(`${COLORS.green}✓ Directorios dist/, release/ y electron/dist/ limpiados con éxito.${COLORS.reset}`);
       await waitPrompt();
       showInteractive();
     } else if (choice === '4') {
+      console.log(`\n${COLORS.magenta}═════════════════════════════════════════════════════════════${COLORS.reset}`);
+      console.log(`  ${COLORS.bold}${COLORS.white}AUDITORÍA EN TIEMPO REAL DE TODOS LOS SUBSISTEMAS${COLORS.reset}`);
+      console.log(`${COLORS.magenta}═════════════════════════════════════════════════════════════${COLORS.reset}\n`);
+
+      const t0 = Date.now();
+      const freshReport = await runFullDiagnostics();
+      const elapsed = Date.now() - t0;
+
+      for (const item of freshReport.items) {
+        const tag = item.status === 'OK'
+          ? `${COLORS.green}[OK]${COLORS.reset}`
+          : item.status === 'WARN'
+          ? `${COLORS.yellow}[WARN]${COLORS.reset}`
+          : `${COLORS.red}[FAIL]${COLORS.reset}`;
+        console.log(`  ${tag} ${COLORS.bold}${item.name.padEnd(36, ' ')}${COLORS.reset} ${COLORS.gray}${item.details}${COLORS.reset}`);
+      }
+
+      console.log(`\n${COLORS.cyan}✓ Auditoría completada en ${elapsed}ms. Todos los estados sincronizados.${COLORS.reset}`);
+      await waitPrompt();
       showInteractive();
     } else if (choice === '5') {
       console.log(`\n${COLORS.green}Iniciando aplicación Cristi AI en desarrollo...${COLORS.reset}\n`);
@@ -149,7 +177,6 @@ export async function main(args = process.argv) {
   }
 
   if (args.includes('--setup')) {
-    compileWasapiHelper();
     compileInputHelper();
     compileElectron();
     console.log('[TUI] Entorno preparado exitosamente.');

@@ -28,7 +28,6 @@ import { processManager } from '../core/processManager';
 import { windowManager } from '../windows/windowManager';
 import { ExecCommandOptions, ExecCommandResult, ScreenRegion, AppConfig } from '../types/electron.types';
 import { getAppRootDir } from '../core/paths';
-import { processScreen, disposeScreenWorker } from '../utility/ScreenClient';
 import { windowsMediaController } from '../integrations/WindowsMediaController';
 import { modularConfigLoader } from '../core/ModularConfigLoader';
 import { spotifyAuthManager } from '../integrations/SpotifyAuthManager';
@@ -37,18 +36,6 @@ import { spotifyApiClient } from '../integrations/SpotifyApiClient';
 /**
  * Sanitizes and validates a filesystem path against directory traversal and null byte injections.
  */
-let isScreenCaptureInProgress = false;
-const activeScreenCapturePromises = new Map<string, Promise<string | null>>();
-let lastScreenCaptureCache: {
-  timestamp: number;
-  regionKey: string;
-  base64: string | null;
-} = {
-  timestamp: 0,
-  regionKey: '',
-  base64: null,
-};
-
 let pendingLocalUpdate: {
   version: string | null;
   fileName: string;
@@ -221,7 +208,8 @@ export function registerSystemIpc(rootDir?: string): void {
 
   // ── Native Keyboard & Input Automation (CristiInput / SendKeys) ───────────
   handleTrusted('computer-input', async (_event, payload: {
-    action: 'press_key' | 'type_text' | 'mouse_click' | 'scroll';
+    action: 'press_key' | 'type_text' | 'mouse_click' | 'click' | 'mouse_move' | 'scroll';
+    button?: 'left' | 'right' | 'middle' | 'double';
     key?: string;
     text?: string;
     coordinate?: [number, number];
@@ -229,6 +217,36 @@ export function registerSystemIpc(rootDir?: string): void {
   }) => {
     try {
       const helper = getInputHelperPath(baseDir);
+
+      if ((payload.action === 'click' || payload.action === 'mouse_click')) {
+        const btn = payload.button || 'left';
+        const coords = Array.isArray(payload.coordinate) && payload.coordinate.length >= 2 ? payload.coordinate : null;
+        if (helper) {
+          const args = coords
+            ? ['click', btn, String(Math.round(coords[0])), String(Math.round(coords[1]))]
+            : ['click', btn];
+          await execFileAsync(helper, args, { windowsHide: true, timeout: 5000 });
+          return { success: true };
+        }
+        return { success: true };
+      }
+
+      if (payload.action === 'mouse_move' && Array.isArray(payload.coordinate) && payload.coordinate.length >= 2) {
+        if (helper) {
+          await execFileAsync(helper, ['move', String(Math.round(payload.coordinate[0])), String(Math.round(payload.coordinate[1]))], { windowsHide: true, timeout: 5000 });
+          return { success: true };
+        }
+        return { success: true };
+      }
+
+      if (payload.action === 'scroll') {
+        const amount = typeof payload.scroll_amount === 'number' ? payload.scroll_amount : 120;
+        if (helper) {
+          await execFileAsync(helper, ['scroll', String(Math.round(amount))], { windowsHide: true, timeout: 5000 });
+          return { success: true };
+        }
+        return { success: true };
+      }
 
       if (payload.action === 'press_key' && payload.key) {
         const rawKey = payload.key.trim();
@@ -598,202 +616,50 @@ export function registerSystemIpc(rootDir?: string): void {
     }
   });
 
-  // ── High-Performance Native Screen Capture ────────────────────────────────
-  handleTrusted('capture-screen-native', async (_event, request: ScreenRegion | { region?: ScreenRegion | null; targetWindow?: string | null; windowId?: string | null; displayId?: string | number | null; fresh?: boolean } | null = null) => {
-    const isFreshRequest = Boolean(request && typeof request === 'object' && 'fresh' in request && request.fresh);
-    const region: ScreenRegion | null = request && typeof request === 'object' && 'region' in request
-      ? (request.region ?? null)
-      : (request && typeof request === 'object' && !('targetWindow' in request || 'windowId' in request || 'displayId' in request || 'fresh' in request) ? request as ScreenRegion : null);
-    const targetWindowQuery = request && typeof request === 'object' && 'targetWindow' in request && typeof request.targetWindow === 'string'
-      ? request.targetWindow.trim().toLowerCase()
-      : null;
-    const windowIdQuery = request && typeof request === 'object' && 'windowId' in request && typeof request.windowId === 'string'
-      ? request.windowId.trim()
-      : null;
-    const requestDisplayId = request && typeof request === 'object' && 'displayId' in request && request.displayId != null
-      ? String(request.displayId).trim().toLowerCase()
-      : null;
+  // ── Unified On-Demand Primary Display Screen Capture (0ms cache, C++ JPEG) ─
+  const capturePrimaryDisplayFresh = async (): Promise<string | null> => {
+    try {
+      const primaryDisplay = screen.getPrimaryDisplay();
+      if (!primaryDisplay || !primaryDisplay.bounds) return null;
 
-    const regionKey = windowIdQuery
-      ? `winid_${windowIdQuery}`
-      : (targetWindowQuery
-          ? `win_${targetWindowQuery}`
-          : (requestDisplayId
-              ? `disp_${requestDisplayId}_${region ? `${Math.round(region.x_pct || 0)}_${Math.round(region.y_pct || 0)}_${Math.round(region.w_pct || 100)}_${Math.round(region.h_pct || 100)}` : 'full'}`
-              : (region && typeof region === 'object'
-                  ? `${Math.round(region.x_pct || 0)}_${Math.round(region.y_pct || 0)}_${Math.round(region.w_pct || 100)}_${Math.round(region.h_pct || 100)}`
-                  : 'full')));
+      const { width, height } = primaryDisplay.bounds;
+      const targetW = 1024;
+      const targetH = Math.max(1, Math.round(1024 * (height / width)));
 
-    const now = Date.now();
-    // Return cached frame if within 700ms for identical region (zero GPU contention)
-    if (
-      !isFreshRequest &&
-      lastScreenCaptureCache.base64 &&
-      lastScreenCaptureCache.regionKey === regionKey &&
-      now - lastScreenCaptureCache.timestamp < 700
-    ) {
-      return lastScreenCaptureCache.base64;
-    }
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: targetW, height: targetH },
+        fetchWindowIcons: false,
+      });
 
-    // Coalesce duplicate ongoing capture requests for the same region
-    if (!isFreshRequest && activeScreenCapturePromises.has(regionKey)) {
-      return (activeScreenCapturePromises.get(regionKey) ?? null) as Promise<string | null>;
-    }
+      if (!sources || sources.length === 0) return null;
 
-    isScreenCaptureInProgress = true;
-    const capturePromise = (async () => {
-      try {
-        const allDisplays = screen.getAllDisplays();
-        let targetDisplay = null;
-        if (requestDisplayId) {
-          if (requestDisplayId === 'primary') {
-            targetDisplay = screen.getPrimaryDisplay();
-          } else if (requestDisplayId === 'secondary') {
-            targetDisplay = allDisplays.find((d) => d.id !== screen.getPrimaryDisplay()?.id) || screen.getPrimaryDisplay();
-          } else {
-            targetDisplay = allDisplays.find((d) => String(d.id).toLowerCase() === requestDisplayId) || screen.getPrimaryDisplay();
-          }
-        }
+      const primarySource =
+        sources.find((s) => s.display_id === String(primaryDisplay.id)) ||
+        sources[0];
 
-        if (!targetDisplay) {
-          const mainWin = windowManager.getMainWindow();
-          if (mainWin && !mainWin.isDestroyed()) {
-            try {
-              const bounds = mainWin.getBounds();
-              targetDisplay = screen.getDisplayMatching(bounds);
-            } catch (_) {}
-          }
-        }
-        if (!targetDisplay) {
-          targetDisplay = screen.getPrimaryDisplay();
-        }
-        if (!targetDisplay || !targetDisplay.bounds) {
-          return null;
-        }
-
-        const { width, height } = targetDisplay.bounds;
-        const scale = targetDisplay.scaleFactor || 1;
-        const pixelWidth = Math.max(1, Math.round(width * scale));
-        const pixelHeight = Math.max(1, Math.round(height * scale));
-
-        // Ultra-efficient thumbnail size: 768px max width for Gemini Multimodal Live
-        const targetW = Math.max(1, Math.min(768, pixelWidth));
-        const targetH = Math.max(1, Math.round((pixelHeight / Math.max(1, pixelWidth)) * targetW));
-
-        const capturerTypes: Array<'screen' | 'window'> = (targetWindowQuery || windowIdQuery) ? ['window'] : ['screen'];
-        let sources = [];
-        try {
-          sources = await desktopCapturer.getSources({
-            types: capturerTypes,
-            thumbnailSize: {
-              width: targetW,
-              height: targetH,
-            },
-            fetchWindowIcons: false,
-          });
-        } catch (capturerErr) {
-          console.error('[SystemIpc] desktopCapturer error:', capturerErr);
-          return null;
-        }
-
-        if (!sources || sources.length === 0) return null;
-
-        let primarySource = null;
-        if (windowIdQuery) {
-          primarySource = sources.find((s) => s.id === windowIdQuery || s.id.toLowerCase().includes(windowIdQuery.toLowerCase()));
-        }
-        if (!primarySource && targetWindowQuery) {
-          primarySource = sources.find((s) => s.name.toLowerCase().includes(targetWindowQuery));
-        }
-        if (!primarySource) {
-          primarySource =
-            sources.find((s) => s.display_id === String(targetDisplay?.id)) ||
-            sources.find((s) => s.display_id === String(screen.getPrimaryDisplay()?.id)) ||
-            sources[0];
-        }
-
-        if (!primarySource || !primarySource.thumbnail || primarySource.thumbnail.isEmpty()) {
-          return null;
-        }
-
-        let image = primarySource.thumbnail;
-        const imgSize = image.getSize();
-        if (imgSize.width <= 0 || imgSize.height <= 0) return null;
-
-        // Preparar descripción de región normalizada para el worker
-        let workerRegion: { x_pct: number; y_pct: number; w_pct: number; h_pct: number } | null = null;
-        if (region && typeof region === 'object') {
-          const rawX = typeof region.x_pct === 'number' && !isNaN(region.x_pct) ? region.x_pct : 0;
-          const rawY = typeof region.y_pct === 'number' && !isNaN(region.y_pct) ? region.y_pct : 0;
-          const rawW = typeof region.w_pct === 'number' && !isNaN(region.w_pct) ? region.w_pct : 100;
-          const rawH = typeof region.h_pct === 'number' && !isNaN(region.h_pct) ? region.h_pct : 100;
-          const clampedX = Math.max(0, Math.min(99, rawX));
-          const clampedY = Math.max(0, Math.min(99, rawY));
-          workerRegion = {
-            x_pct: clampedX,
-            y_pct: clampedY,
-            w_pct: Math.max(1, Math.min(100 - clampedX, rawW)),
-            h_pct: Math.max(1, Math.min(100 - clampedY, rawH)),
-          };
-        }
-
-        // Intentar delegar crop + JPEG encode al worker (CPU-bound off-main)
-        // toBitmap() se llama justo antes del postMessage; tras la transferencia
-        // bgraBuffer queda vaciado, pero `image` sigue válida para el fallback.
-        let base64Result: string;
-        const bgraBuffer = image.toBitmap();
-        const workerReply = await processScreen(
-          bgraBuffer,
-          imgSize.width,
-          imgSize.height,
-          workerRegion,
-          55
-        );
-
-        if (workerReply.base64) {
-          // Worker procesó correctamente (sharp disponible)
-          base64Result = workerReply.base64;
-        } else {
-          // Fallback: sharp no disponible o worker agotó timeout → encode en main
-          // Aplicar crop nativo si se especificó región
-          if (workerRegion) {
-            const cropX = Math.max(0, Math.min(imgSize.width - 1, Math.round((workerRegion.x_pct / 100) * imgSize.width)));
-            const cropY = Math.max(0, Math.min(imgSize.height - 1, Math.round((workerRegion.y_pct / 100) * imgSize.height)));
-            const maxW = imgSize.width - cropX;
-            const maxH = imgSize.height - cropY;
-            const cropW = Math.max(1, Math.min(maxW, Math.round((workerRegion.w_pct / 100) * imgSize.width)));
-            const cropH = Math.max(1, Math.min(maxH, Math.round((workerRegion.h_pct / 100) * imgSize.height)));
-            if (cropW > 0 && cropH > 0 && (cropW < imgSize.width || cropH < imgSize.height || cropX > 0 || cropY > 0)) {
-              try {
-                image = image.crop({ x: cropX, y: cropY, width: cropW, height: cropH });
-              } catch (cropErr) {
-                console.warn('[SystemIpc] Region cropping fallback failed, returning full thumbnail:', cropErr);
-              }
-            }
-          }
-          // Fast JPEG encode at quality 55 (~25KB payload, sub-3ms)
-          const jpegBuffer = image.toJPEG(55);
-          base64Result = jpegBuffer.toString('base64');
-        }
-
-        lastScreenCaptureCache = {
-          timestamp: Date.now(),
-          regionKey,
-          base64: base64Result,
-        };
-
-        return base64Result;
-      } catch (err) {
-        console.error('[SystemIpc] capture-screen-native error:', err);
+      if (!primarySource || !primarySource.thumbnail || primarySource.thumbnail.isEmpty()) {
         return null;
-      } finally {
-        activeScreenCapturePromises.delete(regionKey);
-        isScreenCaptureInProgress = activeScreenCapturePromises.size > 0;
       }
-    })();
 
-    if (!isFreshRequest) activeScreenCapturePromises.set(regionKey, capturePromise);
-    return capturePromise;
+      const jpegBuffer = primarySource.thumbnail.toJPEG(75);
+      return `data:image/jpeg;base64,${jpegBuffer.toString('base64')}`;
+    } catch (err) {
+      console.error('[SystemIpc] capture-screen-fresh error:', err);
+      return null;
+    }
+  };
+
+  handleTrusted('system:capture-screen-fresh', async () => {
+    return await capturePrimaryDisplayFresh();
+  });
+
+  handleTrusted('capture-screen-fresh', async () => {
+    return await capturePrimaryDisplayFresh();
+  });
+
+  handleTrusted('capture-screen-native', async () => {
+    return await capturePrimaryDisplayFresh();
   });
 
   // ── Configuration Store ───────────────────────────────────────────────────
@@ -826,9 +692,9 @@ export function registerSystemIpc(rootDir?: string): void {
       console.warn('[SystemIpc] Error syncing app.json from save-app-config:', syncErr);
     }
     // Every renderer owns a projection of the same config. Broadcast the
-    // committed merge to each live window so a change in Settings, the HUD or
-    // Camera never leaves another surface showing a stale selection.
-    for (const window of [windowManager.getMainWindow(), windowManager.getSettingsWindow(), windowManager.getCameraWindow()]) {
+    // committed merge to each live window so a change in Settings or the HUD
+    // never leaves another surface showing a stale selection.
+    for (const window of [windowManager.getMainWindow(), windowManager.getSettingsWindow()]) {
       if (window && !window.isDestroyed()) window.webContents.send('config-updated', clean);
     }
     return { success: true };
@@ -842,14 +708,14 @@ export function registerSystemIpc(rootDir?: string): void {
       await modularConfigLoader.writeSection(`${section}.json`, data);
       if (section === 'app' && data && typeof data === 'object') {
         const clean = await writePublicConfig(data);
-        for (const window of [windowManager.getMainWindow(), windowManager.getSettingsWindow(), windowManager.getCameraWindow()]) {
+        for (const window of [windowManager.getMainWindow(), windowManager.getSettingsWindow()]) {
           if (window && !window.isDestroyed()) {
             window.webContents.send('config-updated', clean);
             window.webContents.send('modular-config-updated', { section, data });
           }
         }
       } else {
-        for (const window of [windowManager.getMainWindow(), windowManager.getSettingsWindow(), windowManager.getCameraWindow()]) {
+        for (const window of [windowManager.getMainWindow(), windowManager.getSettingsWindow()]) {
           if (window && !window.isDestroyed()) {
             window.webContents.send('modular-config-updated', { section, data });
           }
@@ -965,7 +831,4 @@ export function registerSystemIpc(rootDir?: string): void {
       return false;
     }
   });
-
-  // Registrar cleanup del worker de captura de pantalla para cierre limpio de la app
-  processManager.registerCleanupHook('screen-worker', () => void disposeScreenWorker());
 }

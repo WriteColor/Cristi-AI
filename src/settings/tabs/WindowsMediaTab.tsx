@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Sparkles,
   Layers,
-  Heart,
   Key,
   User,
   LogOut,
@@ -31,14 +30,12 @@ import {
   Save,
   Link2,
   ShieldAlert,
-  Star,
-  Sliders
+  Star
 } from 'lucide-react';
 import { windowsMediaService } from '../../domain/media/WindowsMediaService.js';
 import { soundFxService } from '../../domain/audio/SoundFxService.js';
 import { toastService } from '../../infrastructure/notifications/toastService.js';
 import { modularConfigManager } from '../../config/ModularConfigManager';
-import { detectMusicMood } from '../../mcp/servers/spotify/SpotifyEmotionBridge';
 import { electronBridge } from '../../services/desktop/ElectronBridge';
 
 interface PlaybackStatus {
@@ -62,7 +59,6 @@ export const WindowsMediaTab: React.FC = () => {
   const [isLoadingStatus, setIsLoadingStatus] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isExecutingAction, setIsExecutingAction] = useState(false);
-  const [enableLive2dReactions, setEnableLive2dReactions] = useState(true);
   const [requireExplicitConfirmation, setRequireExplicitConfirmation] = useState(true);
 
   // Spotify OAuth & Developer Credentials State
@@ -74,20 +70,6 @@ export const WindowsMediaTab: React.FC = () => {
   const [devices, setDevices] = useState<any[]>([]);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
-
-  // Interactive Mood Mapping state
-  const defaultMoodMapping: Record<string, { emotion: string; motion: string }> = {
-    lofi: { emotion: 'idle', motion: 'sway' },
-    chill: { emotion: 'idle', motion: 'sway' },
-    rock: { emotion: 'happy', motion: 'nod' },
-    metal: { emotion: 'crazy', motion: 'headbang' },
-    love: { emotion: 'love', motion: 'blush' },
-    romance: { emotion: 'blush', motion: 'blush' },
-    sad: { emotion: 'sad', motion: 'down' },
-    dance: { emotion: 'happy', motion: 'dance' },
-    dark: { emotion: 'yandere', motion: 'smirk' }
-  };
-  const [moodMapping, setMoodMapping] = useState<Record<string, { emotion: string; motion: string }>>(defaultMoodMapping);
 
   const fetchSessionAndDevices = useCallback(async () => {
     try {
@@ -133,9 +115,6 @@ export const WindowsMediaTab: React.FC = () => {
   useEffect(() => {
     void modularConfigManager.loadAll().then(() => {
       const cfg = modularConfigManager.getSection('spotify');
-      if (typeof cfg?.enableLive2dReactions === 'boolean') {
-        setEnableLive2dReactions(cfg.enableLive2dReactions);
-      }
       if (typeof cfg?.requireExplicitConfirmation === 'boolean') {
         setRequireExplicitConfirmation(cfg.requireExplicitConfirmation);
       }
@@ -143,9 +122,6 @@ export const WindowsMediaTab: React.FC = () => {
       if (cfg?.clientSecret) setClientSecret(cfg.clientSecret);
       if (cfg?.redirectUri) setRedirectUri(cfg.redirectUri);
       if (cfg?.preferredDevice) setPreferredDevice(cfg.preferredDevice);
-      if (cfg?.moodMapping && typeof cfg.moodMapping === 'object') {
-        setMoodMapping({ ...defaultMoodMapping, ...cfg.moodMapping });
-      }
     });
 
     void fetchSessionAndDevices();
@@ -236,37 +212,6 @@ export const WindowsMediaTab: React.FC = () => {
     );
   };
 
-  const handleUpdateMoodItem = (genre: string, field: 'emotion' | 'motion', value: string) => {
-    setMoodMapping((prev) => {
-      const updated = {
-        ...prev,
-        [genre]: {
-          ...prev[genre],
-          [field]: value
-        }
-      };
-      modularConfigManager.updateSection('spotify', { moodMapping: updated });
-      return updated;
-    });
-  };
-
-  const handleResetMoodMapping = () => {
-    soundFxService.playClick();
-    setMoodMapping(defaultMoodMapping);
-    modularConfigManager.updateSection('spotify', { moodMapping: defaultMoodMapping });
-    toastService.info('Mapeo restablecido', 'Se restauraron los ánimos y animaciones predeterminadas de Live2D.');
-  };
-
-  const handleToggleLive2dReactions = () => {
-    soundFxService.playClick();
-    const next = !enableLive2dReactions;
-    setEnableLive2dReactions(next);
-    modularConfigManager.updateSection('spotify', { enableLive2dReactions: next });
-    toastService.success(
-      next ? 'Reacciones Live2D activadas' : 'Reacciones Live2D pausadas',
-      next ? 'Cristi reaccionará al ánimo musical en vivo.' : 'El avatar permanecerá en estado neutral.'
-    );
-  };
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -895,108 +840,6 @@ export const WindowsMediaTab: React.FC = () => {
         </div>
       </div>
 
-      {/* ── Sincronización Emocional con Avatar Live2D ────────── */}
-      <div className="border border-zinc-800 bg-zinc-900/30 rounded-sm p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-xs font-semibold font-mono uppercase tracking-wider text-zinc-200 flex items-center gap-2">
-              <Heart size={14} className="text-fuchsia-400" />
-              <span>Sincronización Emocional con Avatar Live2D</span>
-            </h3>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              El servidor MCP de Spotify analiza el ánimo de las pistas y sincroniza expresiones y movimientos de Cristi en tiempo real.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleToggleLive2dReactions}
-            className={`px-3 py-1.5 rounded-sm text-xs font-mono border transition-colors cursor-pointer ${
-              enableLive2dReactions
-                ? 'bg-fuchsia-950/50 text-fuchsia-300 border-fuchsia-700/60'
-                : 'bg-zinc-900 text-zinc-500 border-zinc-800'
-            }`}
-          >
-            {enableLive2dReactions ? 'Reacciones Activas' : 'Desactivado'}
-          </button>
-        </div>
-
-        {/* Current Track Mood Preview */}
-        {status?.isPlaying && status.title && (
-          <div className="p-2.5 bg-zinc-950/70 border border-zinc-800/80 rounded flex items-center justify-between text-xs font-mono">
-            <span className="text-zinc-400">Ánimo detectado para pista actual:</span>
-            <span className="px-2 py-0.5 bg-fuchsia-500/10 text-fuchsia-400 border border-fuchsia-500/30 rounded capitalize">
-              {detectMusicMood(status.title).mood} → Live2D: {detectMusicMood(status.title).suggestedEmotion}
-            </span>
-          </div>
-        )}
-
-        {/* Editor Visual de la Tabla de Mapeo de Ánimos */}
-        <div className="pt-2 border-t border-zinc-800/60 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-300 font-medium flex items-center gap-1.5">
-              <Sliders size={12} className="text-fuchsia-400" />
-              Editor de Mapeo de Ánimos y Expresiones Live2D
-            </span>
-            <button
-              type="button"
-              onClick={handleResetMoodMapping}
-              className="text-[10px] font-mono text-zinc-400 hover:text-zinc-200 underline transition-colors cursor-pointer"
-            >
-              Restaurar Predeterminados
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs font-mono">
-            {Object.entries(moodMapping).map(([genre, conf]) => (
-              <div
-                key={genre}
-                className="p-2.5 bg-zinc-950/60 border border-zinc-800/80 rounded-sm space-y-1.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-fuchsia-300 capitalize">{genre}</span>
-                  <span className="text-[10px] text-zinc-500 font-mono">Género</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                  <div>
-                    <label className="text-[9px] text-zinc-400 block font-sans">Emoción</label>
-                    <select
-                      value={conf.emotion}
-                      onChange={(e) => handleUpdateMoodItem(genre, 'emotion', e.target.value)}
-                      className="w-full bg-zinc-900 border border-zinc-800 text-zinc-200 text-[11px] font-mono rounded px-1.5 py-1 focus:outline-none focus:border-fuchsia-500"
-                    >
-                      <option value="idle">idle</option>
-                      <option value="happy">happy</option>
-                      <option value="blush">blush</option>
-                      <option value="love">love</option>
-                      <option value="sad">sad</option>
-                      <option value="yandere">yandere</option>
-                      <option value="crazy">crazy</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-[9px] text-zinc-400 block font-sans">Movimiento</label>
-                    <select
-                      value={conf.motion}
-                      onChange={(e) => handleUpdateMoodItem(genre, 'motion', e.target.value)}
-                      className="w-full bg-zinc-900 border border-zinc-800 text-zinc-200 text-[11px] font-mono rounded px-1.5 py-1 focus:outline-none focus:border-fuchsia-500"
-                    >
-                      <option value="sway">sway</option>
-                      <option value="nod">nod</option>
-                      <option value="headbang">headbang</option>
-                      <option value="dance">dance</option>
-                      <option value="down">down</option>
-                      <option value="blush">blush</option>
-                      <option value="smirk">smirk</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
 
       {/* ── Native Integration Architecture Callout ────────────── */}
       <div className="border border-zinc-800 bg-zinc-900/20 rounded-sm p-4 space-y-2">

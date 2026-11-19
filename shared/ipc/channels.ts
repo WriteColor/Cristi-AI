@@ -51,26 +51,16 @@ export const IPC_CHANNELS = {
   SECURE_DELETE_SECRET: 'secure-delete-secret',
 
   CAPTURE_SCREEN_NATIVE: 'capture-screen-native',
-
-  // Memory
-  MEMORY_LOAD: 'memory-load',
-  MEMORY_SAVE: 'memory-save',
+  SYSTEM_CAPTURE_SCREEN_FRESH: 'system:capture-screen-fresh',
+  CAPTURE_SCREEN_FRESH: 'capture-screen-fresh',
 
   // Subwindows
   OPEN_SETTINGS_WINDOW: 'open-settings-window',
   CLOSE_SETTINGS_WINDOW: 'close-settings-window',
-  OPEN_CAMERA_WINDOW: 'open-camera-window',
-  CLOSE_CAMERA_WINDOW: 'close-camera-window',
-  IS_CAMERA_WINDOW_OPEN: 'is-camera-window-open',
   OPEN_TELEMETRY_WINDOW: 'open-telemetry-window',
   CLOSE_TELEMETRY_WINDOW: 'close-telemetry-window',
   TELEMETRY_REPORT: 'telemetry-report',
   TELEMETRY_SNAPSHOT: 'telemetry-snapshot',
-
-  // MCP
-  MCP_CONNECT: 'mcp-connect',
-  MCP_CALL_TOOL: 'mcp-call-tool',
-  MCP_DISCONNECT: 'mcp-disconnect',
 
   // Updater
   CHECK_FOR_UPDATES: 'check-for-updates',
@@ -87,19 +77,6 @@ export const IPC_CHANNELS = {
   SPOTIFY_GET_SESSION: 'spotify-get-session',
   SPOTIFY_LOGOUT: 'spotify-logout',
   SPOTIFY_WEB_API: 'spotify-web-api',
-
-  // Brave Browser & Playwright Automation
-  BROWSER_NAVIGATE: 'browser-navigate',
-  BROWSER_SEARCH: 'browser-search',
-  BROWSER_PLAY_YOUTUBE: 'browser-play-youtube',
-  BROWSER_MEDIA_CONTROL: 'browser-media-control',
-  BROWSER_CLICK: 'browser-click',
-  BROWSER_TYPE: 'browser-type',
-  BROWSER_SNAPSHOT: 'browser-snapshot',
-  BROWSER_TAKE_SCREENSHOT: 'browser-take-screenshot',
-  BROWSER_EVALUATE: 'browser-evaluate',
-  BROWSER_CLOSE: 'browser-close',
-  BROWSER_GET_STATUS: 'browser-get-status',
 } as const satisfies Record<string, IpcChannel>;
 
 export type IpcChannelName = typeof IPC_CHANNELS[keyof typeof IPC_CHANNELS];

@@ -4,14 +4,15 @@ export const triggerCompanionGestureHandler: IToolHandler = {
   name: 'trigger_companion_gesture',
   declaration: {
     name: 'trigger_companion_gesture',
-    description: 'Activa un gesto, expresión facial o emoción en el avatar de la compañera virtual en pantalla adaptándose al modelo Live2D activo.',
+    description: 'Activa un gesto, expresión facial o emoción en el avatar Live2D de Cristi en pantalla para manifestar reacciones afectivas o emocionales.',
+    behavior: 'NON_BLOCKING',
     parameters: {
       type: 'OBJECT',
       properties: {
         gesture: {
           type: 'STRING',
           enum: ['idle', 'happy', 'blush', 'love', 'surprised', 'yandere', 'crazy', 'thinking', 'wink', 'pout', 'angry', 'sad', 'smug', 'gamer', 'nod', 'dance', 'relaxed', 'waving'],
-          description: 'El gesto o emoción que debe manifestar el avatar.'
+          description: 'Gesto o emoción que debe manifestar el avatar Live2D.'
         },
         comment: {
           type: 'STRING',

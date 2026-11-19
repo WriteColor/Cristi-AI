@@ -5,11 +5,17 @@
  * Uses distinctAudioVideo, high-sensitivity calibrated VAD, and non-blocking tool execution.
  */
 
-import type { IGeminiModelController, ControllerSetupParams } from './GeminiModelController';
+import {
+  type IGeminiModelController,
+  type ControllerSetupParams,
+  assembleEnrichedPrompt,
+  DEFAULT_CONTEXT_WINDOW_COMPRESSION,
+} from './GeminiModelController';
 
 export class Gemini38LiveController implements IGeminiModelController {
   public readonly family = 'gemini-3.8-live' as const;
   public readonly supportsThinking = false;
+  public readonly supportsFullSessionClientContent = true;
   public readonly streamingMediaFormat = 'distinctAudioVideo' as const;
 
   public buildSetupMessage(params: ControllerSetupParams): Record<string, unknown> {
@@ -27,6 +33,8 @@ export class Gemini38LiveController implements IGeminiModelController {
           },
           temperature: params.temperature || 0.75,
         },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         systemInstruction: {
           parts: [{ text: params.systemPrompt }],
         },
@@ -38,12 +46,15 @@ export class Gemini38LiveController implements IGeminiModelController {
             disabled: false,
             startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
             endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-            silenceDurationMs: 450,
-            prefixPaddingMs: 250,
+            silenceDurationMs: 800,
+            prefixPaddingMs: 300,
           },
         },
         contextWindowCompression: {
-          slidingWindow: {},
+          triggerTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.triggerTokens,
+          slidingWindow: {
+            targetTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.slidingWindow.targetTokens,
+          },
         },
         sessionResumption: params.resumptionHandle ? { handle: params.resumptionHandle } : {},
       },
@@ -82,14 +93,23 @@ export class Gemini38LiveController implements IGeminiModelController {
     basePrompt: string,
     memoryContext = '',
     schedulerContext = '',
-    transcriptHistory = ''
+    transcriptHistory = '',
+    runtimeDirectives = ''
   ): string {
     const directives =
-      '\n\n[DIRECTIVA DE DIÁLOGO EN VIVO (GEMINI 3.8 LIVE)]:\n' +
-      'Responde con fluidez inmediata y calidez humana natural a Ariel. ' +
-      'Si una orden es incompleta, contradictoria o ambigua, pregunta con brevedad antes de suponer o ejecutar comandos a ciegas.';
+      '<live_dialogue_directive model="gemini-3.8-live">\n' +
+      '  <rule name="conversational_responsiveness">Responde con fluidez inmediata y calidez humana natural a Ariel.</rule>\n' +
+      '  <rule name="brief_clarification">Si una orden es incompleta, contradictoria o ambigua, pregunta con brevedad antes de suponer o ejecutar comandos a ciegas.</rule>\n' +
+      '</live_dialogue_directive>';
 
-    return `${basePrompt}${memoryContext}${schedulerContext}${directives}${transcriptHistory ? `\n\n${transcriptHistory}` : ''}`;
+    return assembleEnrichedPrompt(
+      basePrompt,
+      directives,
+      memoryContext,
+      schedulerContext,
+      transcriptHistory,
+      runtimeDirectives
+    );
   }
 }
 

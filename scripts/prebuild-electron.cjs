@@ -3,7 +3,7 @@
  * 
  * Ensures:
  *  1. electron-builder caches (winCodeSign, nsis) are prepared to prevent 7-Zip symlink errors.
- *  2. Native WASAPI audio loopback helper is compiled using csc.exe.
+ *  2. Native input helper is compiled using csc.exe.
  *  3. Electron main process and preload scripts are built with esbuild.
  */
 
@@ -52,40 +52,6 @@ function prepareWinCodeSignCache() {
   }
 }
 
-function prepareWasapiHelper() {
-  if (process.platform !== 'win32') return;
-
-  const source = path.join(ROOT_DIR, 'native', 'CristiWasapiLoopback.cs');
-  const script = path.join(ROOT_DIR, 'native', 'build-wasapi-helper.ps1');
-  const output = path.join(ROOT_DIR, 'native', 'CristiWasapiLoopback.exe');
-
-  if (!fs.existsSync(source) || !fs.existsSync(script)) {
-    console.warn('[Prebuild] Aviso: Archivos fuente de WASAPI no encontrados en native/');
-    return;
-  }
-
-  const sourceMtime = fs.statSync(source).mtimeMs;
-  const outputMtime = fs.existsSync(output) ? fs.statSync(output).mtimeMs : 0;
-
-  if (outputMtime >= sourceMtime) {
-    console.log('[Prebuild] ✓ Helper nativo WASAPI loopback actualizado.');
-    return;
-  }
-
-  console.log('[Prebuild] Compilando helper nativo WASAPI loopback con csc.exe...');
-  const result = spawnSync(
-    'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Source', source, '-Output', output],
-    { cwd: ROOT_DIR, stdio: 'inherit', windowsHide: true }
-  );
-
-  if (result.status !== 0) {
-    console.warn('[Prebuild] Aviso: Helper WASAPI no pudo compilarse; se usará captura de audio fallback.');
-  } else {
-    console.log('[Prebuild] ✓ Helper nativo WASAPI compilado exitosamente.');
-  }
-}
-
 function prepareInputHelper() {
   if (process.platform !== 'win32') return;
 
@@ -129,7 +95,6 @@ function compileElectron() {
 function runPrebuild() {
   console.log('─── Iniciando Prebuild de Cristi AI Companion ───');
   prepareWinCodeSignCache();
-  prepareWasapiHelper();
   prepareInputHelper();
   compileElectron();
   console.log('─── Prebuild completado exitosamente ───');
@@ -145,4 +110,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { runPrebuild, prepareWinCodeSignCache, prepareWasapiHelper, compileElectron };
+module.exports = { runPrebuild, prepareWinCodeSignCache, compileElectron };

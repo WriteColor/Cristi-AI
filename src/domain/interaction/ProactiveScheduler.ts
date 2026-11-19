@@ -8,6 +8,7 @@
 import { eventBus, EVENTS } from '../../infrastructure/events/eventBus.ts';
 // @ts-ignore
 import { soundFxService } from '../audio/SoundFxService.ts';
+import { escapeXml } from '../../../shared/security.ts';
 
 type SchedulerLogger = {
   info: (tag: string, message: string, ...args: unknown[]) => void;
@@ -88,11 +89,6 @@ export class ProactiveScheduler {
         (this.checkIntervalId as { unref?: () => void }).unref?.();
       }
     }
-
-    eventBus.on(EVENTS.WIDGET_DISMISSED, (payload: unknown) => {
-      const p = payload as { id?: string | number };
-      if (p?.id) this.cancelTask(String(p.id));
-    });
   }
 
   loadFromStorage(): void {
@@ -213,14 +209,8 @@ export class ProactiveScheduler {
         logger.error('SCHEDULER', `Error en callback de temporizador ${id}:`, err);
       }
 
-      eventBus.emit(EVENTS.WIDGET_TRIGGERED, {
-        id,
-        type: 'timer',
-        title: `Temporizador finalizado: ${timerLabel}`,
-        content: `El temporizador de ${duration} segundos ha concluido.`,
-        time: new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
-        duration: 10000
-      });
+      toastService.info('Temporizador finalizado', `${timerLabel} (${duration}s)`);
+      soundFxService.playNotification();
 
       if (this.geminiSocket && this.geminiSocket.isConnected && typeof this.geminiSocket.sendTextMessage === 'function') {
         this.geminiSocket.sendTextMessage(`[AVISO PROACTIVO DE CRISTI: El temporizador "${timerLabel}" de ${duration} segundos ha finalizado. Infórmaselo de viva voz a tu usuario con cariño.]`);
@@ -351,10 +341,10 @@ export class ProactiveScheduler {
       const name = t.label || t.title;
       const min = t.minutesRemaining ?? 0;
       const minStr = min <= 0 ? '¡es ahora mismo!' : `faltan ${min} min`;
-      return `- ${kind} "${name}" programada para las ${t.targetTime} (${minStr})`;
+      return `    <reminder type="${t.type}" target_time="${escapeXml(t.targetTime)}" remaining="${min}min">${escapeXml(kind)} "${escapeXml(name)}" (${escapeXml(minStr)})</reminder>`;
     });
 
-    return `\n\n[ALARMAS Y RECORDATORIOS ACTIVOS EN EL SISTEMA:\n${lines.join('\n')}\nTen siempre presentes estas alarmas y fechas en tu conversación. Si falta poco tiempo para una de ellas (o es la hora), menciónaselo a tu usuario cariñosamente para que esté preparado.]`;
+    return `\n  <scheduled_reminders>\n${lines.join('\n')}\n    <guideline>Ten siempre presentes estas alarmas y recordatorios en tu conversación. Si falta poco tiempo para una de ellas (o es la hora), menciónaselo a Ariel cariñosamente de viva voz para que esté preparado.</guideline>\n  </scheduled_reminders>`;
   }
 
   /**
@@ -390,24 +380,8 @@ export class ProactiveScheduler {
         this.saveToStorage();
 
         if (task.type === 'reminder') {
-          eventBus.emit(EVENTS.WIDGET_TRIGGERED, {
-            id: task.id,
-            type: 'reminder',
-            title: task.title,
-            time: currentTimeStr,
-            tag: task.tag,
-            done: false
-          });
           toastService.info('Recordatorio', task.title);
         } else if (task.type === 'alarm') {
-          eventBus.emit(EVENTS.WIDGET_TRIGGERED, {
-            id: task.id,
-            type: 'alarm',
-            title: `Alarma: ${task.label}`,
-            time: currentTimeStr,
-            tag: 'Alarma',
-            done: false
-          });
           toastService.alarm(`Alarma: ${task.label}`, `¡Es la hora programada (${currentTimeStr})!`);
         }
 

@@ -7,15 +7,9 @@ import {
   AudioInputService,
   AudioOutputService,
   ToolExecutor,
-  CameraService,
-  VisionDetectionService,
-  LocalVisionRuntime,
-  ScreenCaptureService,
   SystemTrayService,
   externalDeviceManager,
   live2dModelRegistry,
-  memoryService,
-  mcpClientManager,
   contextualEmotionOrchestrator,
   electronBridge,
   clickThroughService,
@@ -27,7 +21,6 @@ import {
   toast,
   toastService,
   logger,
-  VisionFrameDispatcher,
   runtimeBudgetCoordinator,
   runtimeDiagnosticsRecorder,
   performanceProfiler
@@ -39,7 +32,7 @@ import { useAudioStore } from '../stores/useAudioStore.js';
 import { useVisionStore, ScreenRegion } from '../stores/useVisionStore.js';
 import { useSettingsStore } from '../stores/useSettingsStore.js';
 import { useTelemetryStore } from '../stores/useTelemetryStore.js';
-import { spotifyEmotionBridge } from '../mcp/servers/spotify/SpotifyEmotionBridge.ts';
+import { spotifyEmotionBridge } from '../domain/media/SpotifyEmotionBridge.ts';
 import { EchoSuppressionGate } from '../domain/audio/EchoSuppressionGate.ts';
 
 interface UseCompanionServicesProps {
@@ -53,16 +46,10 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
   const socketRef = useRef<GeminiLiveSocket | null>(null);
   const audioInRef = useRef<AudioInputService | null>(null);
   const audioOutRef = useRef<AudioOutputService | null>(null);
-  const cameraRef = useRef<CameraService | null>(null);
-  const visionServiceRef = useRef<VisionDetectionService | null>(null);
-  const localVisionRuntimeRef = useRef<LocalVisionRuntime | null>(null);
   const toolExecutorRef = useRef<ToolExecutor | null>(null);
-  const screenCaptureRef = useRef<ScreenCaptureService | null>(null);
   const systemTrayRef = useRef<SystemTrayService | null>(null);
-  const visionDispatcherRef = useRef<VisionFrameDispatcher | null>(null);
   const autoHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSpotifyCredentialFingerprintRef = useRef<string | null>(null);
-  const echoGateRef = useRef(new EchoSuppressionGate({ hangoverMs: 300 }));
+  const echoGateRef = useRef(new EchoSuppressionGate({ hangoverMs: 150 }));
   const isToolRunningRef = useRef(false);
 
   // Grab state from stores
@@ -101,6 +88,45 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
     }
   }, [isMuted]);
 
+  // Synchronize master voice volume setting with audio output player
+  useEffect(() => {
+    if (audioOutRef.current) {
+      audioOutRef.current.setVolume?.(config.voiceVolume ?? 100);
+    }
+  }, [config.voiceVolume]);
+
+  // Synchronize microphone gain setting with audio input processor
+  const micVolume = useAudioStore((s) => s.micVolume);
+  useEffect(() => {
+    if (audioInRef.current) {
+      audioInRef.current.setGain?.(micVolume);
+    }
+  }, [micVolume]);
+
+  // Synchronize microphone device changes during an active live call
+  const currentAudioDeviceId = useAudioStore((s) => s.currentAudioDeviceId);
+  useEffect(() => {
+    if (!isCallActiveRef.current || !audioInRef.current) return;
+    void audioInRef.current.stop().then(() => {
+      if (isCallActiveRef.current && audioInRef.current) {
+        void audioInRef.current.start().then(() => {
+          if (!useAudioStore.getState().isMuted) {
+            audioInRef.current?.unmute();
+          }
+        });
+      }
+    });
+  }, [currentAudioDeviceId]);
+
+  // Synchronize audio output device changes across player and sound effects
+  const activeOutputDevice = useAudioStore((s) => s.activeOutputDevice);
+  useEffect(() => {
+    if (audioOutRef.current?.setSinkId) {
+      void audioOutRef.current.setSinkId(activeOutputDevice);
+    }
+    void soundFxService.setSinkId(activeOutputDevice);
+  }, [activeOutputDevice]);
+
   // Phase 0: observe shared runtime pressure without mutating subsystem rates.
   // Later phases consume this single published budget to throttle vision and
   // previews while keeping the live audio path independent and first-class.
@@ -114,7 +140,7 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
         audioUnderruns: playout?.underruns ?? 0,
         playoutScheduledAheadMs: playout?.scheduledAheadMs ?? 0,
         visionActive: useVisionStore.getState().isCameraActive || useVisionStore.getState().isScreenWatchActive,
-        visionInferenceActive: Boolean(visionServiceRef.current?.isRunning),
+        visionInferenceActive: false,
         live2dInteracting: useCompanionStore.getState().isDragging,
         settingsWindowOpen: useSettingsStore.getState().isSettingsWindowOpen,
         rendererVisible: typeof document === 'undefined' || !document.hidden,
@@ -127,7 +153,6 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
         scheduledAheadMs: playout?.scheduledAheadMs ?? 0,
         jitterMs: playout?.jitterMs ?? 0,
       });
-      localVisionRuntimeRef.current?.applyBudget(budget);
 
       const timestamp = Date.now();
       if (timestamp - lastDiagnosticSampleAt >= 1000) {
@@ -188,21 +213,21 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
   }, []);
 
   // Dispatch vision frames to Gemini Live socket
-  const sendRealtimeVisionFrame = useCallback((base64Jpeg: string, source = 'vision', priority = false) => {
+  const sendRealtimeVisionFrame = useCallback((base64Jpeg: string, _source = 'vision', _priority = false) => {
     if (!base64Jpeg) return false;
-    return visionDispatcherRef.current?.enqueue(base64Jpeg, source, { priority: Boolean(priority) }) || false;
+    const socket = socketRef.current;
+    if (socket?.isConnected) {
+      socket.sendTextMessage('[Fotograma visual enviado]');
+      return true;
+    }
+    return false;
   }, []);
 
-  // Send an explicit instruction with screen capture frame
+  // Send an explicit instruction
   const sendScreenInstruction = useCallback(async (text: string) => {
     const socket = socketRef.current;
     if (!socket?.isConnected || !text) return false;
-    let frame = null;
-    try {
-      frame = await screenCaptureRef.current?.captureActiveFrame?.(true);
-    } catch (_) {}
-    if (socketRef.current !== socket || !socket.isConnected) return false;
-    socket.sendTextMessage(text, frame);
+    socket.sendTextMessage(text);
     return true;
   }, []);
 
@@ -231,9 +256,6 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
       if (socketRef.current) socketRef.current.disconnect();
       if (audioInRef.current) audioInRef.current.stop();
       if (audioOutRef.current) audioOutRef.current.stopImmediate();
-      if (cameraRef.current) cameraRef.current.stopPeriodicStreaming();
-      screenCaptureRef.current?.stopAll();
-      visionDispatcherRef.current?.reset();
       useVisionStore.getState().setIsScreenWatchActive(false);
 
       sessionStore.dispatchConnection('DISCONNECT');
@@ -315,20 +337,25 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
       }
       if (callGeneration !== callGenerationRef.current) return;
 
+      let hasPlayedInitialConnectBleep = false;
+
       const socket = runtime.createSocket({
         audioPlayback: audioOutRef.current,
         modelId: currentConfig.modelId,
         voiceName: currentConfig.voiceName,
         temperature: currentConfig.temperature,
         systemPrompt: currentConfig.systemPrompt,
-        maxReconnectAttempts: 5,
+        maxReconnectAttempts: 12,
         onOpen: () => {
           if (callGeneration !== callGenerationRef.current) return;
           useSessionStore.getState().clearReconnectingState();
           useSessionStore.getState().dispatchConnection('SETUP_COMPLETE');
           proactiveTriggerService.setGeminiSocket(socket);
           proactiveScheduler.setGeminiSocket(socket);
-          soundFxService.playConnectedBleep();
+          if (!hasPlayedInitialConnectBleep) {
+            hasPlayedInitialConnectBleep = true;
+            soundFxService.playConnectedBleep();
+          }
         },
         onSetupComplete: () => {
           if (callGeneration !== callGenerationRef.current) return;
@@ -338,10 +365,15 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
             audioInRef.current?.unmute();
           }
         },
-        onReconnecting: (attempt: number, delay: number) => {
+        onReconnecting: (attempt: number, delay: number, isPlannedRotation?: boolean) => {
           audioInRef.current?.mute();
+          if (isPlannedRotation) {
+            // Rotación planeada Zero-Interruption (GoAway / renovación de socket):
+            // No detener el buffer de salida de audio ni mostrar estados de error/reconexión intrusivos.
+            return;
+          }
           audioOutRef.current?.stopImmediate();
-          useSessionStore.getState().setReconnectingState(attempt, delay);
+          useSessionStore.getState().setReconnectingState(attempt, delay, 12);
           useSessionStore.getState().dispatchConnection('RECONNECT');
         },
         onClose: (event: any) => {
@@ -352,8 +384,6 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
           audioInRef.current?.mute();
           void audioInRef.current?.stop();
           audioOutRef.current?.stopImmediate();
-          screenCaptureRef.current?.stopAll();
-          visionDispatcherRef.current?.reset();
           useVisionStore.getState().setIsScreenWatchActive(false);
           proactiveTriggerService.setGeminiSocket(null);
           proactiveScheduler.setGeminiSocket(null);
@@ -419,9 +449,6 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
           if (!audioOutRef.current?.isPlaying && !useAudioStore.getState().isMuted) {
             audioInRef.current?.unmute();
           }
-          if (screenCaptureRef.current?.isCapturing && !useCompanionStore.getState().isSpeaking && !audioOutRef.current?.isPlaying) {
-            screenCaptureRef.current.triggerImmediateCapture();
-          }
         },
         onTelemetry: metrics => useTelemetryStore.getState().setLiveMetrics(metrics),
         onInteractionStatus: (status: 'IN_PROGRESS' | 'IDLE') => {
@@ -486,29 +513,9 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
   const handleToggleCamera = useCallback(async () => {
     try {
       soundFxService.playClick();
-      const visionRuntime = localVisionRuntimeRef.current;
-      if (!visionRuntime) throw new Error('El runtime local de visión aún no está listo.');
-      if (visionRuntime.isActive()) {
-        visionRuntime.stop();
-        useVisionStore.getState().setIsCameraActive(false);
-        toastService.info('Visión por cámara desactivada');
-        if (socketRef.current?.isConnected) {
-          socketRef.current.sendTextMessage('[SISTEMA: Ariel ha cerrado la cámara web.]');
-        }
-      } else {
-        await visionRuntime.start('headless');
-        visionRuntime.startFrameStream(1);
-        useVisionStore.getState().setIsCameraActive(true);
-        toastService.info('Visión por cámara activa sin ventana de preview');
-        if (socketRef.current?.isConnected) {
-          socketRef.current.sendTextMessage(
-            '[SISTEMA: Ariel ha encendido la cámara web. Los fotogramas de video en tiempo real corresponden a su cámara óptica.]'
-          );
-        }
-      }
+      toastService.info('Visión por cámara no disponible.');
     } catch (err) {
-      logger.error('VISION', 'Error al controlar cámara local:', err);
-      toastService.error('No se pudo activar la cámara. Revisa permisos y dispositivo.');
+      logger.error('VISION', 'Error al controlar cámara:', err);
     }
   }, []);
 
@@ -518,8 +525,6 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
 
     if (screenRegion) {
       useVisionStore.getState().setScreenRegion(null);
-      screenCaptureRef.current?.clearRegion();
-      visionDispatcherRef.current?.clearSource('screen');
       useVisionStore.getState().setIsScreenWatchActive(true);
       toastService.info('Visión de Pantalla Completa', 'Cristi ahora observa toda la pantalla.');
       if (toolExecutorRef.current) {
@@ -527,7 +532,7 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
         toolExecutorRef.current.executeSingleTool('set_screen_watch', { enabled: true });
       }
       void sendScreenInstruction(
-        '[SISTEMA: Ariel ha cambiado a la observación de pantalla completa. Los fotogramas corresponden a su monitor entero.]'
+        '[SISTEMA: Ariel ha cambiado a la observación de pantalla completa.]'
       );
       return;
     }
@@ -535,12 +540,12 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
     const nextState = !isScreenWatchActive;
     useVisionStore.getState().setIsScreenWatchActive(nextState);
     if (nextState) {
-      toastService.info('Visión de Pantalla Activa', 'Cristi ahora está observando y analizando toda tu pantalla en tiempo real.');
+      toastService.info('Visión de Pantalla Activa', 'Cristi ahora observa tu pantalla.');
       void sendScreenInstruction(
-        '[SISTEMA: Ariel ha activado la compartición de pantalla completa. Los fotogramas corresponden a su monitor.]'
+        '[SISTEMA: Ariel ha activado la compartición de pantalla.]'
       );
     } else {
-      toastService.info('Visión de Pantalla Desactivada', 'Se detuvo el análisis continuo de pantalla.');
+      toastService.info('Visión de Pantalla Desactivada', 'Se detuvo la observación de pantalla.');
       if (socketRef.current?.isConnected) {
         socketRef.current.sendTextMessage('[SISTEMA: Ariel ha desactivado la compartición de pantalla.]');
       }
@@ -559,17 +564,13 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
     const hPct = Number(region.h_pct ?? 100);
     toastService.success(
       'Área de Visión Seleccionada',
-      `Cristi ahora vigila exclusivamente el área delimitada (${Math.round(wPct)}% × ${Math.round(hPct)}%).`
+      `Cristi ahora vigila el área delimitada (${Math.round(wPct)}% × ${Math.round(hPct)}%).`
     );
-    if (screenCaptureRef.current) {
-      screenCaptureRef.current.setRegion(region);
-      visionDispatcherRef.current?.clearSource('screen');
-    }
     if (toolExecutorRef.current) {
       toolExecutorRef.current.executeSingleTool('set_screen_region', region as unknown as Record<string, unknown>);
     }
     void sendScreenInstruction(
-      `[SISTEMA: Ariel ha seleccionado un área recortada de su pantalla (${Math.round(wPct)}% × ${Math.round(hPct)}%) para que la observes en el flujo de video.]`
+      `[SISTEMA: Ariel ha seleccionado un área recortada de su pantalla (${Math.round(wPct)}% × ${Math.round(hPct)}%).]`
     );
   }, [sendScreenInstruction]);
 
@@ -577,9 +578,7 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
   const handleClearScreenRegion = useCallback(() => {
     useVisionStore.getState().clearScreenRegion();
     useVisionStore.getState().setIsScreenWatchActive(false);
-    screenCaptureRef.current?.clearRegion();
-    visionDispatcherRef.current?.clearSource('screen');
-    toastService.info('Visión Desactivada', 'Se limpió el área de recorte y se detuvo la transmisión.');
+    toastService.info('Visión Desactivada', 'Se limpió el área de recorte.');
     if (toolExecutorRef.current) {
       toolExecutorRef.current.executeSingleTool('clear_screen_region', {});
       toolExecutorRef.current.executeSingleTool('set_screen_watch', { enabled: false });
@@ -601,37 +600,39 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
   useEffect(() => {
     // 1. Initialize AudioOutputService
     audioOutRef.current = runtime.createPlayback({
-      onAudioStart: () => useCompanionStore.getState().setIsSpeaking(true),
+      onAudioStart: () => {
+        useCompanionStore.getState().setIsSpeaking(true);
+        echoGateRef.current.setAudioPlaying(true);
+        audioInRef.current?.mute();
+      },
       onAudioEnd: () => {
         useCompanionStore.getState().setIsSpeaking(false);
+        echoGateRef.current.setAudioPlaying(false);
         echoGateRef.current.recordPlayoutEnded();
-        if (!useAudioStore.getState().isMuted) {
-          audioInRef.current?.unmute();
-        }
+        setTimeout(() => {
+          if (!audioOutRef.current?.isPlaying && !useAudioStore.getState().isMuted) {
+            audioInRef.current?.unmute();
+          }
+        }, 150);
       },
       onFirstPlayout: (timestamp: number) => {
         socketRef.current?.recordPlayoutTimestamp(timestamp);
       },
       onStopImmediate: () => {
+        useCompanionStore.getState().setIsSpeaking(false);
+        echoGateRef.current.setAudioPlaying(false);
         echoGateRef.current.recordPlayoutEnded();
         socketRef.current?.recordStopImmediate();
-        if (!useAudioStore.getState().isMuted) {
-          audioInRef.current?.unmute();
-        }
+        setTimeout(() => {
+          if (!audioOutRef.current?.isPlaying && !useAudioStore.getState().isMuted) {
+            audioInRef.current?.unmute();
+          }
+        }, 150);
       }
     });
+    audioOutRef.current.setVolume?.(config.voiceVolume ?? 100);
 
-    // 2. VisionFrameDispatcher & Autonomous services
-    visionDispatcherRef.current = new (VisionFrameDispatcher as any)({ socketRef, minIntervalMs: 1000 });
-    localVisionRuntimeRef.current = new LocalVisionRuntime({
-      onFrame: frame => sendRealtimeVisionFrame(frame, 'camera'),
-      onDetections: detections => useVisionStore.getState().setDetections(
-        detections.objects.map(object => ({ class: object.class, score: object.score, bbox: object.bbox }))
-      ),
-      onError: error => logger.warn('VISION', 'Pipeline local de cámara:', error),
-    });
-    cameraRef.current = localVisionRuntimeRef.current.camera;
-    visionServiceRef.current = localVisionRuntimeRef.current.detector;
+    // 2. Autonomous services
     proactiveTriggerService.start();
 
     // 3. Emotion event bus subscription
@@ -676,12 +677,9 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
           (window as any).__cristiAvatar.setMotionByGroup(motionGroup, index);
         }
       },
-      getCameraSnapshot: () => cameraRef.current?.captureFrameJPEG() || null,
-      getVisionDetections: () => visionServiceRef.current?.currentDetections || null,
-      getScreenCapture: async (_region?: string, options?: { fresh?: boolean }) => {
-        if (!screenCaptureRef.current) return null;
-        return await screenCaptureRef.current.captureActiveFrame(Boolean(options?.fresh));
-      },
+      getCameraSnapshot: () => null,
+      getVisionDetections: () => null,
+      getScreenCapture: async () => null,
       onAvatarMove: (position: string, animation?: string) => {
         const isLive2dActive = useSettingsStore.getState().config.live2dVisible !== false && !useCompanionStore.getState().isZenMode;
         if (!isLive2dActive) return;
@@ -691,46 +689,14 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
       },
       onScreenRegionChange: (region: ScreenRegion | null) => {
         useVisionStore.getState().setScreenRegion(region);
-        if (screenCaptureRef.current) {
-          if (region) {
-            screenCaptureRef.current.setRegion(region);
-          } else {
-            screenCaptureRef.current.clearRegion();
-          }
-          visionDispatcherRef.current?.clearSource('screen');
-        }
       },
       onScreenWatchChange: async (enabled: boolean) => {
         useVisionStore.getState().setIsScreenWatchActive(enabled);
-        if (enabled) {
-          if (!screenCaptureRef.current) {
-            screenCaptureRef.current = new ScreenCaptureService({
-              onFrame: (base64jpeg: string) => sendRealtimeVisionFrame(base64jpeg, 'screen'),
-              onStreamEnd: () => {
-                screenCaptureRef.current?.clearRegion();
-                visionDispatcherRef.current?.clearSource('screen');
-                useVisionStore.getState().clearScreenRegion();
-                useVisionStore.getState().setIsScreenWatchActive(false);
-              }
-            });
-          }
-          const fps = getScreenCaptureFPS(useSettingsStore.getState().config.modelId);
-          const started = await screenCaptureRef.current.startContinuous(fps);
-          if (!started) useVisionStore.getState().setIsScreenWatchActive(false);
-        } else {
-          screenCaptureRef.current?.stopAll();
-          screenCaptureRef.current?.clearRegion();
-          visionDispatcherRef.current?.clearSource('screen');
-          useVisionStore.getState().clearScreenRegion();
-          useVisionStore.getState().setIsScreenWatchActive(false);
-        }
       }
     });
 
     // 8. Audits and background init
     modelManager.auditAllModels().catch((e: any) => console.warn('ModelManager audit error:', e));
-    memoryService.initialize().catch((e: any) => console.warn('MemoryService init error:', e));
-    mcpClientManager.initialize().catch((e: any) => console.warn('MCPClientManager init error:', e));
 
     // 9. SystemTray Setup
     if (electronBridge.isElectron) {
@@ -788,16 +754,10 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
       }
       runtime.dispose();
       audioInRef.current = audioOutRef.current = socketRef.current = null;
-      visionDispatcherRef.current?.destroy();
       proactiveTriggerService.stop();
       unsubEmotion?.();
       unsubConnToggle?.();
       unsubSnap?.();
-      screenCaptureRef.current?.stopAll();
-      localVisionRuntimeRef.current?.dispose();
-      localVisionRuntimeRef.current = null;
-      cameraRef.current = null;
-      visionServiceRef.current = null;
       delete (window as any).__cristiApp;
       delete (window as any).__triggerGesture;
     };
@@ -817,36 +777,12 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
       if (live2dRef.current?.setFpsLimit) live2dRef.current.setFpsLimit(0);
     });
 
-
-
-    const unsubCameraState = electronBridge.onCameraWindowState?.(({ isOpen }: any) => {
-      useVisionStore.getState().setIsCameraActive(isOpen);
-    });
-
-    // BroadcastChannel camera stream
-    let broadcast: BroadcastChannel | null = null;
-    try {
-      broadcast = new BroadcastChannel('cristi_camera_stream');
-      broadcast.onmessage = (e) => {
-        if (e.data?.type === 'camera_frame' && e.data?.base64) {
-          sendRealtimeVisionFrame(e.data.base64, 'camera');
-        } else if (e.data?.type === 'camera_snapshot' && e.data?.base64) {
-          if (socketRef.current?.isConnected) {
-            sendRealtimeVisionFrame(e.data.base64, 'camera', true);
-            toastService.info('Visión Cristi AI', 'Fotograma transmitido a la IA');
-          }
-        }
-      };
-    } catch (_) {}
-
     return () => {
       unsubSettingsState?.();
       unsubPause?.();
       unsubResume();
-      if (unsubCameraState) unsubCameraState();
-      try { broadcast?.close(); } catch (_) {}
     };
-  }, [sendRealtimeVisionFrame, live2dRef]);
+  }, [live2dRef]);
 
   // Audio mute sync
   useEffect(() => {
@@ -883,31 +819,22 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
     electronBridge.setAlwaysOnTop(isAlwaysOnTop);
   }, [isAlwaysOnTop]);
 
-  // The child MCP process reads its OAuth pair only when it starts.  Settings
-  // runs in a separate renderer, so reconnect from the owning runtime after a
-  // committed config broadcast instead of relying on that window's local MCP
-  // manager instance.
-  useEffect(() => {
-    const hasSpotifyCredential = (config as { hasSpotifyCredential?: unknown }).hasSpotifyCredential === true;
-    const fingerprint = `${config?.spotifyClientId?.trim() || ''}:${hasSpotifyCredential ? 'stored' : 'missing'}`;
-    // MCP initialization owns the first connection on application startup.
-    // Only a subsequent saved credential change replaces that process.
-    if (!isSettingsLoaded) return;
-    if (lastSpotifyCredentialFingerprintRef.current === null) {
-      lastSpotifyCredentialFingerprintRef.current = fingerprint;
-      return;
+  const handleInterruptVoice = useCallback(() => {
+    soundFxService.playClick();
+    if (useCompanionStore.getState().isThinking) {
+      useCompanionStore.getState().setIsThinking(false);
     }
-    if (lastSpotifyCredentialFingerprintRef.current === fingerprint) return;
-    lastSpotifyCredentialFingerprintRef.current = fingerprint;
-    if (!config?.spotifyClientId?.trim() || !hasSpotifyCredential) return;
-    void (async () => {
-      await mcpClientManager.initialize();
-      const spotifyMcp = mcpClientManager.getServers().find(server => server.id === 'mcp_spotify');
-      if (!spotifyMcp) return;
-      await mcpClientManager.disconnectServer(spotifyMcp.id);
-      await mcpClientManager.connectServer(spotifyMcp.id);
-    })();
-  }, [config?.spotifyClientId, (config as { hasSpotifyCredential?: unknown }).hasSpotifyCredential, isSettingsLoaded]);
+    echoGateRef.current.setAssistantSpeaking(false);
+    echoGateRef.current.setAudioPlaying(false);
+    if (audioOutRef.current) {
+      audioOutRef.current.stopImmediate();
+    }
+    socketRef.current?.interrupt();
+    if (!useAudioStore.getState().isMuted) {
+      audioInRef.current?.unmute();
+    }
+    useCompanionStore.getState().setIsSpeaking(false);
+  }, []);
 
   return {
     handleToggleConnection,
@@ -917,6 +844,7 @@ export function useCompanionServices({ live2dRef }: UseCompanionServicesProps) {
     handleClearScreenRegion,
     handleModelContextMenu,
     handleMinimizeToTray,
+    handleInterruptVoice,
     resetInactivityTimer
   };
 }

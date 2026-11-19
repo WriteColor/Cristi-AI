@@ -16,6 +16,21 @@ namespace CristiInput
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
         [DllImport("user32.dll")]
+        private static extern bool SetCursorPos(int X, int Y);
+
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+
+        private const uint MOUSEEVENTF_MOVE = 0x0001;
+        private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+        private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+        private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+        private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+        private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+        private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+        private const uint MOUSEEVENTF_WHEEL = 0x0800;
+
+        [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -224,7 +239,92 @@ namespace CristiInput
                 return ManageWindow(action, query);
             }
 
+            if (command == "click")
+            {
+                string btn = "left";
+                int x = -1, y = -1;
+                if (args.Length > 1)
+                {
+                    string arg1 = args[1].ToLowerInvariant();
+                    if (arg1 == "left" || arg1 == "right" || arg1 == "middle" || arg1 == "double")
+                    {
+                        btn = arg1;
+                        if (args.Length >= 4)
+                        {
+                            int.TryParse(args[2], out x);
+                            int.TryParse(args[3], out y);
+                        }
+                    }
+                    else if (args.Length >= 3 && int.TryParse(args[1], out x) && int.TryParse(args[2], out y))
+                    {
+                        if (args.Length >= 4) btn = args[3].ToLowerInvariant();
+                    }
+                }
+                if (x >= 0 && y >= 0)
+                {
+                    SetCursorPos(x, y);
+                    Thread.Sleep(15);
+                }
+                DoClick(btn);
+                return 0;
+            }
+
+            if ((command == "move" || command == "mouse_move") && args.Length >= 3)
+            {
+                int x, y;
+                if (int.TryParse(args[1], out x) && int.TryParse(args[2], out y))
+                {
+                    SetCursorPos(x, y);
+                    return 0;
+                }
+                return 1;
+            }
+
+            if (command == "scroll" && args.Length >= 2)
+            {
+                int amount;
+                if (int.TryParse(args[1], out amount))
+                {
+                    int delta = -amount;
+                    mouse_event(MOUSEEVENTF_WHEEL, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
+                    return 0;
+                }
+                return 1;
+            }
+
             return 1;
+        }
+
+        private static void DoClick(string btn)
+        {
+            switch (btn)
+            {
+                case "right":
+                    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, UIntPtr.Zero);
+                    Thread.Sleep(20);
+                    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero);
+                    break;
+                case "middle":
+                    mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, UIntPtr.Zero);
+                    Thread.Sleep(20);
+                    mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, UIntPtr.Zero);
+                    break;
+                case "double":
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                    Thread.Sleep(20);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                    Thread.Sleep(60);
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                    Thread.Sleep(20);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                    break;
+                case "left":
+                default:
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+                    Thread.Sleep(20);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+                    break;
+            }
         }
 
         private static string EscapeJson(string s)

@@ -7,6 +7,8 @@
  * Calibrated for Google AI Studio quota limits (15 RPM / 1M TPM Free, 2000 RPM / 4M TPM Pay-as-you-go).
  */
 
+import { escapeXml } from '../../../shared/security.ts';
+
 export interface DialogueTurn {
   role: 'user' | 'model';
   text: string;
@@ -17,10 +19,37 @@ export class SessionTranscriptBuffer {
   private turns: DialogueTurn[] = [];
   private readonly maxTurns: number;
   private readonly maxTotalChars: number;
+  private readonly storageKey = 'cristi_session_transcript_v1';
 
-  constructor(maxTurns = 30, maxTotalChars = 24000) {
-    this.maxTurns = Math.max(10, Math.min(50, maxTurns));
+  constructor(maxTurns = 20, maxTotalChars = 8000) {
+    this.maxTurns = Math.max(5, Math.min(50, maxTurns));
     this.maxTotalChars = maxTotalChars;
+    this.loadPersisted();
+  }
+
+  private loadPersisted(): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      const raw = window.localStorage.getItem(this.storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          this.turns = parsed.filter(t => t && (t.role === 'user' || t.role === 'model') && typeof t.text === 'string');
+          this.prune();
+        }
+      }
+    } catch {
+      // Ignorar error de análisis en almacenamiento local
+    }
+  }
+
+  private persist(): void {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(this.storageKey, JSON.stringify(this.turns));
+    } catch {
+      // Ignorar error de almacenamiento
+    }
   }
 
   /**
@@ -46,6 +75,7 @@ export class SessionTranscriptBuffer {
     });
 
     this.prune();
+    this.persist();
   }
 
   /**
@@ -103,14 +133,12 @@ export class SessionTranscriptBuffer {
     if (this.turns.length === 0) return '';
 
     const lines = this.turns.map(t => {
-      const speaker = t.role === 'user' ? 'Ariel' : 'Cristi';
-      return `${speaker}: ${t.text}`;
+      return `      <turn role="${t.role}">${escapeXml(t.text)}</turn>`;
     });
 
-    return `\n\n=== CONTINUIDAD DE DIÁLOGO PREVIO ENTRE SESIONES ===\n` +
-      `[HISTORIAL RECIENTE CONVERSACIONAL (Últimos ${this.turns.length} turnos directos)]:\n` +
+    return `    <conversation_history turns="${this.turns.length}">\n` +
       lines.join('\n') +
-      `\n(Nota de continuidad: Esta es la conversación reciente inmediata. Mantén la continuidad natural del diálogo y de los temas tratados sin reiniciar tu personalidad ni pedir que te repita lo ya dicho.)`;
+      `\n    </conversation_history>`;
   }
 
   public getTurns(): readonly DialogueTurn[] {
@@ -132,8 +160,15 @@ export class SessionTranscriptBuffer {
 
   public clear(): void {
     this.turns = [];
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(this.storageKey);
+      } catch {
+        // Ignorar error al limpiar
+      }
+    }
   }
 }
 
-export const sessionTranscriptBuffer = new SessionTranscriptBuffer(30, 24000);
+export const sessionTranscriptBuffer = new SessionTranscriptBuffer(20, 8000);
 export default sessionTranscriptBuffer;

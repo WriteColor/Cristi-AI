@@ -1,6 +1,6 @@
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 
-export type WindowKind = 'main' | 'settings' | 'camera' | 'telemetry';
+export type WindowKind = 'main' | 'settings' | 'telemetry';
 const registered = new Map<number, { kind: WindowKind; url: string }>();
 export const senderPolicy = (id: number) => registered.get(id);
 

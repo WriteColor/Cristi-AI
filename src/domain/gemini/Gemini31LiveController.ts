@@ -5,11 +5,17 @@
  * Reinforced with active clarification and anti-assumption directives.
  */
 
-import type { IGeminiModelController, ControllerSetupParams } from './GeminiModelController';
+import {
+  type IGeminiModelController,
+  type ControllerSetupParams,
+  assembleEnrichedPrompt,
+  DEFAULT_CONTEXT_WINDOW_COMPRESSION,
+} from './GeminiModelController';
 
 export class Gemini31LiveController implements IGeminiModelController {
   public readonly family = 'gemini-3.1-live' as const;
   public readonly supportsThinking = false;
+  public readonly supportsFullSessionClientContent = false;
   public readonly streamingMediaFormat = 'distinctAudioVideo' as const;
 
   public buildSetupMessage(params: ControllerSetupParams): Record<string, unknown> {
@@ -27,6 +33,8 @@ export class Gemini31LiveController implements IGeminiModelController {
           },
           temperature: params.temperature || 0.75,
         },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         systemInstruction: {
           parts: [{ text: params.systemPrompt }],
         },
@@ -36,10 +44,16 @@ export class Gemini31LiveController implements IGeminiModelController {
           activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
           automaticActivityDetection: {
             disabled: false,
+            startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+            silenceDurationMs: 800,
+            prefixPaddingMs: 300,
           },
         },
         contextWindowCompression: {
-          slidingWindow: {},
+          triggerTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.triggerTokens,
+          slidingWindow: {
+            targetTokens: DEFAULT_CONTEXT_WINDOW_COMPRESSION.slidingWindow.targetTokens,
+          },
         },
         sessionResumption: params.resumptionHandle ? { handle: params.resumptionHandle } : {},
       },
@@ -78,14 +92,23 @@ export class Gemini31LiveController implements IGeminiModelController {
     basePrompt: string,
     memoryContext = '',
     schedulerContext = '',
-    transcriptHistory = ''
+    transcriptHistory = '',
+    runtimeDirectives = ''
   ): string {
     const clarificationDirective =
-      '\n\n[DIRECTIVA DE CLARIFICACIÓN ACTIVA (GEMINI 3.1 LIVE)]:\n' +
-      'Ante cualquier instrucción imprecisa, ambigua o contradictoria, pide clarificación antes de suponer o ejecutar acciones. ' +
-      'Mantén tu tono dulce y cercano, fundamentando tus respuestas únicamente en lo que percibas en pantalla o en el diálogo.';
+      '<clarification_directive model="gemini-3.1-flash-live">\n' +
+      '  <rule name="active_clarification">Ante cualquier instrucción imprecisa, ambigua o contradictoria, pide clarificación antes de suponer o ejecutar acciones.</rule>\n' +
+      '  <rule name="grounding">Mantén tu tono dulce y cercano, fundamentando tus respuestas únicamente en lo que percibas en pantalla o en el diálogo.</rule>\n' +
+      '</clarification_directive>';
 
-    return `${basePrompt}${memoryContext}${schedulerContext}${clarificationDirective}${transcriptHistory ? `\n\n${transcriptHistory}` : ''}`;
+    return assembleEnrichedPrompt(
+      basePrompt,
+      clarificationDirective,
+      memoryContext,
+      schedulerContext,
+      transcriptHistory,
+      runtimeDirectives
+    );
   }
 }
 

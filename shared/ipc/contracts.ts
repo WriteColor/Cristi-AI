@@ -37,8 +37,7 @@ export const requestSchemas = {
   'get-always-on-top': noArgs, 'focus-window': noArgs, 'minimize-window': noArgs, 'show-window': noArgs, 'hide-window': noArgs,
   'quit-app': noArgs, 'relaunch-app': noArgs, 'reload-window': noArgs, 'get-display-info': noArgs,
   'get-process-memory-info': noArgs, 'get-gpu-feature-status': noArgs, 'get-gpu-info': noArgs, 'get-app-version': noArgs,
-  'open-settings-window': noArgs, 'close-settings-window': noArgs, 'open-camera-window': noArgs,
-  'close-camera-window': noArgs, 'is-camera-window-open': noArgs,
+  'open-settings-window': noArgs, 'close-settings-window': noArgs,
   'open-telemetry-window': noArgs, 'close-telemetry-window': noArgs,
   'telemetry-report': z.tuple([record]), 'telemetry-snapshot': noArgs,
   'read-file': z.tuple([file]), 'write-file': z.tuple([file, text]), 'append-file': z.tuple([file, text]),
@@ -59,6 +58,8 @@ export const requestSchemas = {
   'show-notification': z.tuple([z.object({ title: text.optional(), body: text.optional() }).strict()]),
   // Legacy callers may pass a region directly; explicit snapshots use { region, fresh: true }.
   'capture-screen-native': z.tuple([z.union([screenRegionSchema.nullish(), screenCaptureRequestSchema]).optional()]),
+  'system:capture-screen-fresh': noArgs,
+  'capture-screen-fresh': noArgs,
   'get-app-config': noArgs, 'save-app-config': z.tuple([record]),
   'config-read-all': noArgs,
   'config-write-section': z.union([
@@ -67,16 +68,13 @@ export const requestSchemas = {
   ]),
   'secure-set-secret': z.tuple([secret, z.string().max(8192)]),
   'secure-delete-secret': z.tuple([secret]), 'credential-status': noArgs,
-  'live-token': z.tuple([z.string().regex(/^gemini-[a-zA-Z0-9.-]+$/).max(160)]),
+  'live-token': z.union([
+    z.tuple([z.string().regex(/^gemini-[a-zA-Z0-9.-]+$/).max(160)]),
+    z.tuple([z.string().regex(/^gemini-[a-zA-Z0-9.-]+$/).max(160), z.string().max(50).optional()])
+  ]),
   'gemini-generate': z.tuple([z.string().regex(/^gemini-[a-zA-Z0-9.-]+$/).max(160), record]),
-  'memory-load': noArgs, 'memory-save': z.tuple([z.array(record).max(10000)]),
   'companion-pause': noArgs, 'companion-resume': noArgs,
   'check-for-updates': noArgs, 'download-update': noArgs, 'install-update': noArgs,
-  'mcp-connect': z.tuple([z.object({ id: name, name: name.optional(), type: z.enum(['stdio', 'sse']).optional(),
-    command: text.optional(), args: z.array(text).max(100).optional(), env: z.record(z.string(), text).optional(),
-    url: z.string().url().optional(), headers: z.record(z.string(), text).optional() }).strict()]),
-  'mcp-call-tool': z.tuple([z.object({ serverId: name, name, arguments: record.optional(), timeoutMs: number.min(1000).max(60000).optional() }).strict()]),
-  'mcp-disconnect': z.tuple([name]),
   'windows-media-control': z.tuple([text]),
   'windows-media-status': noArgs,
   'windows-spotify-launch': z.tuple([text]),
@@ -95,61 +93,18 @@ export const requestSchemas = {
     args: z.unknown().optional()
   }).passthrough()]),
   'computer-input': z.tuple([z.object({
-    action: z.enum(['press_key', 'type_text', 'mouse_click', 'scroll']),
+    action: z.enum(['press_key', 'type_text', 'mouse_click', 'click', 'mouse_move', 'scroll']),
+    button: z.enum(['left', 'right', 'double', 'middle']).optional(),
     key: z.string().optional(),
     text: z.string().optional(),
     coordinate: z.tuple([z.number(), z.number()]).optional(),
     scroll_amount: z.number().optional(),
-  }).strict()]),
+  }).passthrough()]),
   'system-execute-command': z.tuple([z.object({
     command: z.string(),
     cwd: z.string().optional(),
     timeoutMs: z.number().optional(),
   }).strict()]),
-  'browser-navigate': z.tuple([z.object({
-    url: z.string().min(1).max(4096),
-    timeoutMs: z.number().optional(),
-  }).strict()]),
-  'browser-search': z.tuple([z.object({
-    query: z.string().min(1).max(2048),
-    engine: z.enum(['google', 'brave', 'duckduckgo']).optional(),
-  }).strict()]),
-  'browser-play-youtube': z.tuple([z.object({
-    query: z.string().min(1).max(2048),
-    autoPlay: z.boolean().optional(),
-    timeoutMs: z.number().optional(),
-  }).strict()]),
-  'browser-media-control': z.tuple([z.object({
-    action: z.enum(['play', 'pause', 'toggle', 'seek', 'volume', 'mute', 'unmute', 'fullscreen']),
-    value: z.number().optional(),
-  }).strict()]),
-  'browser-click': z.tuple([z.object({
-    selector: z.string().min(1).max(2048),
-    timeoutMs: z.number().optional(),
-  }).strict()]),
-  'browser-type': z.tuple([z.object({
-    selector: z.string().min(1).max(2048),
-    text: z.string().max(8192),
-    pressEnter: z.boolean().optional(),
-    timeoutMs: z.number().optional(),
-  }).strict()]),
-  'browser-snapshot': z.union([
-    noArgs,
-    z.tuple([z.object({
-      maxChars: z.number().optional(),
-    }).strict()])
-  ]),
-  'browser-take-screenshot': z.union([
-    noArgs,
-    z.tuple([z.object({
-      fullPage: z.boolean().optional(),
-    }).strict()])
-  ]),
-  'browser-evaluate': z.tuple([z.object({
-    script: z.string().min(1).max(32768),
-  }).strict()]),
-  'browser-close': noArgs,
-  'browser-get-status': noArgs,
   'get-capturable-windows': noArgs,
 } as const;
 
@@ -157,13 +112,11 @@ export type IpcChannel = keyof typeof requestSchemas;
 export type IpcRequest<C extends IpcChannel> = z.input<(typeof requestSchemas)[C]>;
 export type FileRequest = z.infer<typeof file>;
 
-const cameraChannels = new Set<IpcChannel>(['close-camera-window', 'get-app-config', 'get-app-version']);
 const telemetryChannels = new Set<IpcChannel>(['close-telemetry-window', 'telemetry-snapshot', 'get-process-memory-info', 'get-gpu-feature-status', 'get-gpu-info', 'get-app-version', 'windows-media-status']);
 const settingsOnly = new Set<IpcChannel>(['secure-set-secret', 'secure-delete-secret', 'approve-workspace', 'install-update']);
 const mainOnly = new Set<IpcChannel>(['live-token', 'gemini-generate', 'sync-interactive-hitboxes',
-  'set-ignore-mouse-events', 'capture-screen-native', 'memory-save', 'telemetry-report']);
-export function channelAllowed(channel: IpcChannel, kind: 'main' | 'settings' | 'camera' | 'telemetry'): boolean {
-  if (kind === 'camera') return cameraChannels.has(channel);
+  'set-ignore-mouse-events', 'capture-screen-native', 'system:capture-screen-fresh', 'capture-screen-fresh', 'telemetry-report']);
+export function channelAllowed(channel: IpcChannel, kind: 'main' | 'settings' | 'telemetry'): boolean {
   if (kind === 'telemetry') return telemetryChannels.has(channel);
   if (settingsOnly.has(channel)) return kind === 'settings';
   if (mainOnly.has(channel)) return kind === 'main';
@@ -262,9 +215,6 @@ export interface IpcResponseMap {
   'get-app-version': string;
   'open-settings-window': { success: boolean };
   'close-settings-window': { success: boolean };
-  'open-camera-window': { success: boolean };
-  'close-camera-window': { success: boolean };
-  'is-camera-window-open': boolean;
   'open-telemetry-window': { success: boolean };
   'close-telemetry-window': { success: boolean };
   'telemetry-report': { success: boolean };
@@ -292,6 +242,8 @@ export interface IpcResponseMap {
   'set-clipboard-text': boolean;
   'show-notification': boolean;
   'capture-screen-native': string | null;
+  'system:capture-screen-fresh': string | null;
+  'capture-screen-fresh': string | null;
   'get-app-config': Record<string, unknown>;
   'save-app-config': { success: boolean };
   'config-read-all': Record<string, unknown>;
@@ -357,6 +309,11 @@ export interface IpcResponseMap {
     browserType?: string;
     executablePath?: string;
   };
+  'windows-automation-inspect-ui-tree': unknown;
+  'windows-automation-interact': unknown;
+  'windows-automation-type': unknown;
+  'windows-automation-tactical-hud': unknown;
+  'windows-automation-system-input': unknown;
 }
 
 export interface SpotifyUserProfile {
@@ -428,7 +385,8 @@ export interface ElectronApiBridge {
   getClipboardText: () => Promise<string>;
   setClipboardText: (text: string) => Promise<boolean>;
   showNotification: (payload: { title?: string; body?: string }) => Promise<boolean>;
-  sendComputerInput?: (payload: { action: string; key?: string; text?: string; coordinate?: [number, number]; scroll_amount?: number }) => Promise<{ success: boolean; error?: string }>;
+  sendComputerInput?: (payload: { action: string; button?: 'left' | 'right' | 'middle' | 'double'; key?: string; text?: string; coordinate?: [number, number]; scroll_amount?: number }) => Promise<{ success: boolean; error?: string }>;
+  computerAction?: (payload: { action: string; button?: 'left' | 'right' | 'middle' | 'double'; key?: string; text?: string; coordinate?: [number, number]; scroll_amount?: number }) => Promise<{ success: boolean; error?: string }>;
   executeTerminalCommand?: (command: string, cwd?: string, timeoutMs?: number) => Promise<{ stdOut?: string; stdErr?: string; exitCode?: number; error?: string }>;
 
   // Security & Secrets
@@ -437,35 +395,16 @@ export interface ElectronApiBridge {
 
   // Screen capture
   captureScreenNative: (request?: ScreenRegion | ScreenCaptureRequest | null) => Promise<string | null>;
-
-  // Memory
-  memoryLoad: () => Promise<MemoryLoadResult>;
-  memorySave: (memories: Record<string, unknown>[]) => Promise<MemorySaveResult>;
+  captureScreenFresh?: () => Promise<string | null>;
 
   // Subwindows
   openSettingsWindow: () => Promise<{ success: boolean }>;
   closeSettingsWindow: () => Promise<{ success: boolean }>;
-  openCameraWindow: () => Promise<{ success: boolean }>;
-  closeCameraWindow: () => Promise<{ success: boolean }>;
-  isCameraWindowOpen: () => Promise<boolean>;
   openTelemetryWindow: () => Promise<{ success: boolean }>;
   closeTelemetryWindow: () => Promise<{ success: boolean }>;
   reportTelemetry: (snapshot: Record<string, unknown>) => Promise<{ success: boolean }>;
   getTelemetrySnapshot: () => Promise<Record<string, unknown>>;
   onSettingsWindowState: (callback: (data: unknown) => void) => () => void;
-  onCameraWindowState: (callback: (data: unknown) => void) => () => void;
-
-  // MCP
-  mcpConnect: (config: Record<string, unknown>) => Promise<{
-    success: boolean;
-    serverId?: string;
-    protocolVersion?: string | null;
-    version?: string | null;
-    tools?: unknown[];
-    error?: string;
-  }>;
-  mcpCallTool: (payload: Record<string, unknown>) => Promise<{ success: boolean; content?: unknown; error?: string }>;
-  mcpDisconnect: (serverId: string) => Promise<{ success: boolean }>;
 
   // Auto-Updater
   checkForUpdates: () => Promise<{ success: boolean; version?: string; isLocal?: boolean; error?: string }>;
@@ -496,34 +435,4 @@ export interface ElectronApiBridge {
   spotifyLogout: () => Promise<{ success: boolean }>;
   spotifyWebApi: (action: string, args?: unknown) => Promise<unknown>;
   onSpotifySessionUpdated: (callback: (session: SpotifySessionStatus) => void) => () => void;
-
-  // Brave Browser & Playwright Automation
-  browserNavigate: (options: { url: string; timeoutMs?: number }) => Promise<{ success: boolean; url: string; title: string; error?: string }>;
-  browserSearch: (options: { query: string; engine?: 'google' | 'brave' | 'duckduckgo' }) => Promise<{ success: boolean; query: string; url: string; title: string; error?: string }>;
-  browserPlayYouTube: (options: { query: string; autoPlay?: boolean; timeoutMs?: number }) => Promise<{
-    success: boolean;
-    title: string;
-    videoUrl: string;
-    playing: boolean;
-    currentTime: number;
-    duration: number;
-    error?: string;
-  }>;
-  browserMediaControl: (options: { action: 'play' | 'pause' | 'toggle' | 'seek' | 'volume' | 'mute' | 'unmute' | 'fullscreen'; value?: number }) => Promise<{ success: boolean; action: string; playing?: boolean; volume?: number; currentTime?: number; duration?: number; error?: string }>;
-  browserClick: (options: { selector: string; timeoutMs?: number }) => Promise<{ success: boolean; selector: string; error?: string }>;
-  browserType: (options: { selector: string; text: string; pressEnter?: boolean; timeoutMs?: number }) => Promise<{ success: boolean; selector: string; error?: string }>;
-  browserSnapshot: (options?: { maxChars?: number }) => Promise<{ success: boolean; title: string; url: string; content: string; error?: string }>;
-  browserTakeScreenshot: (options?: { fullPage?: boolean }) => Promise<{ success: boolean; base64Png?: string; error?: string }>;
-  browserEvaluate: (options: { script: string }) => Promise<{ success: boolean; result?: unknown; error?: string }>;
-  browserClose: () => Promise<{ success: boolean }>;
-  browserGetStatus: () => Promise<{
-    running: boolean;
-    url?: string;
-    title?: string;
-    playing?: boolean;
-    currentTime?: number;
-    duration?: number;
-    browserType?: string;
-    executablePath?: string;
-  }>;
 }

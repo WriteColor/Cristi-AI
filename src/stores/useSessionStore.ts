@@ -52,7 +52,7 @@ export const useSessionStore = create<SessionState>()((set) => ({
   isConnecting: false,
   errorMessage: null,
   reconnectAttempt: 0,
-  maxReconnectAttempts: 5,
+  maxReconnectAttempts: 12,
   reconnectDelayMs: 0,
   reconnectTargetTime: null,
 
@@ -95,7 +95,7 @@ export const useSessionStore = create<SessionState>()((set) => ({
     state.connectionState === 'CONNECTING' || state.connectionState === 'RECONNECTING' ? 'DISCONNECTED' : state.connectionState)),
 
   setErrorMessage: (errorMessage) => set({ errorMessage }),
-  setReconnectingState: (attempt, delayMs, maxAttempts = 5) =>
+  setReconnectingState: (attempt, delayMs, maxAttempts = 12) =>
     set({
       reconnectAttempt: attempt,
       maxReconnectAttempts: maxAttempts,

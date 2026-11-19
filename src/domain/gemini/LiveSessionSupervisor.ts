@@ -1,7 +1,7 @@
 /**
  * Cristi AI - LiveSessionSupervisor
- * Manages WebSocket reconnection policies with exponential backoff (1s, 2s, 4s, max 8s)
- * and full jitter to preserve session stability without thundering herd.
+ * Manages WebSocket reconnection policies with smooth exponential backoff (500ms -> 1s -> 2s -> 4s -> max 8s)
+ * and full jitter to preserve multi-hour session stability without thundering herd.
  */
 
 export class LiveSessionSupervisor {
@@ -10,7 +10,7 @@ export class LiveSessionSupervisor {
   private readonly random: () => number;
 
   constructor(
-    maxAttempts = 5,
+    maxAttempts = 12,
     random = Math.random
   ) {
     this.maxAttempts = maxAttempts;
@@ -18,23 +18,33 @@ export class LiveSessionSupervisor {
   }
 
   nextDelay(code: number, reason: string, now = Date.now()): number | null {
-    // Permanent non-retryable failures: invalid arguments (1007), unrecoverable auth/quota (4001, 4003, or 1008 with policy keywords)
+    // Planned server rotation / GoAway / normal deadline rollover: fast reconnect without consuming failure budget
     if (
-      [1007, 4001, 4003].includes(code) ||
-      (code === 1008 && /auth|credential|api.?key|permission|quota|invalid|policy/i.test(reason))
+      code === 4000 ||
+      code === 1001 ||
+      /goaway|rotation|resumption|deadline/i.test(reason)
+    ) {
+      return 250;
+    }
+
+    // Permanent non-retryable failures: unrecoverable auth/credential/quota errors
+    if (
+      code === 4003 ||
+      (code === 4001 && /auth|credential|api.?key|permission|quota/i.test(reason)) ||
+      (code === 1008 && /api.?key|credential|permission_denied|unauthenticated|quota|billing/i.test(reason))
     ) {
       return null;
     }
 
-    // Retain attempt window for 2 minutes (120000 ms)
-    this.attempts = this.attempts.filter(time => now - time < 120000);
+    // Retain attempt window for 3 minutes (180000 ms)
+    this.attempts = this.attempts.filter(time => now - time < 180000);
     if (this.attempts.length >= this.maxAttempts) return null;
 
-    // Exponential backoff: 1s, 2s, 4s, capped at strict max 8s (8000ms) with +/- 25% jitter
-    const base = Math.min(8000, 1000 * Math.pow(2, this.attempts.length));
-    const jitterRange = base * 0.25;
+    // Smooth exponential backoff: 500ms, 1000ms, 2000ms, 4000ms, capped at 8000ms with +/- 20% jitter
+    const base = Math.min(8000, 500 * Math.pow(2, this.attempts.length));
+    const jitterRange = base * 0.20;
     const jitter = (this.random() * 2 - 1) * jitterRange;
-    const delay = Math.max(1000, Math.min(8000, Math.round(base + jitter)));
+    const delay = Math.max(400, Math.min(8000, Math.round(base + jitter)));
     this.attempts.push(now);
     return delay;
   }
@@ -47,3 +57,4 @@ export class LiveSessionSupervisor {
     return this.attempts.length;
   }
 }
+

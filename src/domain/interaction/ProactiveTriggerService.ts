@@ -7,7 +7,6 @@ import { toastService } from '../../infrastructure/notifications/toastService';
 import { soundFxService } from '../audio/SoundFxService';
 import { contextualEmotionOrchestrator } from '../live2d/ContextualEmotionOrchestrator';
 import { logger } from '../../infrastructure/logging/logger';
-import { memoryService, type MemoryService } from '../integrations/memory/MemoryService';
 
 const MIN_GLOBAL_INTERVENTION_COOLDOWN_MS = 30000;
 const SILENCE_INTERVENTION_COOLDOWN_MS = 180000;
@@ -150,7 +149,6 @@ export class ProactiveTriggerService {
   private activeTriggers = new Map<string, Required<ProactiveTriggerConfig>>();
   private intervalId: ReturnType<typeof setInterval> | null = null;
   private geminiSocket: SocketLike | null = null;
-  private memory: MemoryService;
   private arbiter: ProactiveArbiter;
   private unsubscribers: Array<() => void> = [];
 
@@ -179,9 +177,8 @@ export class ProactiveTriggerService {
   private interventionQueue: QueuedIntervention[] = [];
   private recentProactiveMemoryIds = new Map<string, number>();
 
-  constructor({ geminiSocket = null, memory = memoryService, arbiter = null }: { geminiSocket?: SocketLike | null; memory?: MemoryService; arbiter?: ProactiveArbiter | null } = {}) {
+  constructor({ geminiSocket = null, arbiter = null }: { geminiSocket?: SocketLike | null; arbiter?: ProactiveArbiter | null } = {}) {
     this.geminiSocket = geminiSocket;
-    this.memory = memory;
     this.arbiter = arbiter || new ProactiveArbiter();
 
     this.initDefaultTriggers();
@@ -297,14 +294,6 @@ export class ProactiveTriggerService {
       action: () => {
         toastService.info('Recordatorio Ergonómico', '45 minutos de uso continuo de pantalla.');
         soundFxService.playNotification();
-        eventBus.emit(EVENTS.WIDGET_TRIGGERED, {
-          id: 'widget_hydration',
-          type: 'reminder',
-          title: 'Recordatorio Ergonómico',
-          message: 'Pausa de 45m: se recomienda estirar o hidratarse.',
-          iconName: 'Sparkles',
-          color: '#38bdf8'
-        });
       }
     });
 
@@ -352,10 +341,7 @@ export class ProactiveTriggerService {
   triggerInquisitiveConversationStarter(silenceSec: number): { sent: boolean; reason?: string; score?: number; memoryIds?: string[] } {
     const now = Date.now();
     this._pruneProactiveTopics(now);
-    const context: ProactiveContextItem[] = this.memory.getProactiveContext?.({
-      limit: 4,
-      excludeMemoryIds: [...this.recentProactiveMemoryIds.keys()]
-    }) || [];
+    const context: ProactiveContextItem[] = [];
 
     const evaluation = this.arbiter.evaluate({
       silenceSec,
@@ -372,8 +358,8 @@ export class ProactiveTriggerService {
     eventBus.emitDomain(EVENTS.USER_SILENCE, {
       silenceSec,
       score: evaluation.score,
-      memoryIds: context.map((memory) => memory.id)
-    }, { source: 'proactive', sessionId: this.memory.currentSessionId, privacy: 'internal' });
+      memoryIds: []
+    }, { source: 'proactive', sessionId: 'proactive_session', privacy: 'internal' });
 
     const memoryLines = context.map((memory) => `- [${memory.category}] ${memory.content}`).join('\n');
     const promptText = `[SISTEMA PROACTIVO - OPORTUNIDAD CONTEXTUAL]\nHan pasado aproximadamente ${Math.round(silenceSec)} segundos sin diálogo (pertinencia calculada: ${evaluation.score}). Decide de forma autónoma si vale la pena intervenir. Si intervienes, formula una sola pregunta o comentario natural, breve y específico usando un solo tema del contexto; retoma algo pendiente o muestra curiosidad real. No uses preguntas genéricas ni plantillas repetidas, no encadenes preguntas y guarda información solo si el usuario aporta algo estable. Si no puedes decir algo específico y oportuno sobre este contexto, no respondas.\nContexto recuperado:\n${memoryLines}`;
@@ -584,14 +570,6 @@ export class ProactiveTriggerService {
     soundFxService.playConnect();
     contextualEmotionOrchestrator.triggerEmotion?.('gamer', 'focus_start');
 
-    eventBus.emit(EVENTS.WIDGET_TRIGGERED, {
-      id: 'widget_focus_timer',
-      type: 'timer',
-      title: 'Temporizador de Enfoque',
-      message: `${minutes}m de trabajo activo.`,
-      iconName: 'Clock',
-      color: '#a855f7'
-    });
   }
 
   handleFocusTimerComplete(): void {
@@ -614,7 +592,6 @@ export class ProactiveTriggerService {
 
   stopFocusSession(): void {
     this.focusTimer.active = false;
-    eventBus.emit(EVENTS.WIDGET_DISMISSED, { id: 'widget_focus_timer' });
     toastService.info('Temporizador de Enfoque', 'Sesión detenida.');
   }
 

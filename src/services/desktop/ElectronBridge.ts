@@ -6,14 +6,11 @@ import type {
   ProcessMemoryInfo,
   ScreenRegion,
   ScreenCaptureRequest,
-  MemoryRecord,
-  MemoryLoadResult,
-  MemorySaveResult,
   SpotifySessionStatus,
   SpotifyUserProfile,
 } from '../../../shared/ipc/contracts.ts';
 
-export type { MemoryRecord, MemoryLoadResult, MemorySaveResult, SpotifySessionStatus, SpotifyUserProfile };
+export type { SpotifySessionStatus, SpotifyUserProfile };
 
 /**
  * Cristi AI - Modern Electron Bridge (Strict TypeScript)
@@ -244,12 +241,37 @@ export class ElectronBridgeService {
     return result;
   }
 
-  public async sendComputerInput(payload: { action: string; key?: string; text?: string; coordinate?: [number, number]; scroll_amount?: number }): Promise<{ success: boolean; error?: string }> {
+  public async sendComputerInput(payload: {
+    action: string;
+    button?: 'left' | 'right' | 'middle' | 'double';
+    key?: string;
+    text?: string;
+    coordinate?: [number, number] | number[];
+    scroll_amount?: number;
+  }): Promise<{ success: boolean; error?: string }> {
     const api = getApi();
     if (api?.sendComputerInput) {
-      return await api.sendComputerInput(payload);
+      const coord: [number, number] | undefined =
+        Array.isArray(payload.coordinate) && payload.coordinate.length >= 2
+          ? [payload.coordinate[0], payload.coordinate[1]]
+          : undefined;
+      return await api.sendComputerInput({
+        ...payload,
+        coordinate: coord
+      });
     }
     return { success: true };
+  }
+
+  public async computerAction(payload: {
+    action: string;
+    button?: 'left' | 'right' | 'middle' | 'double';
+    key?: string;
+    text?: string;
+    coordinate?: [number, number] | number[];
+    scroll_amount?: number;
+  }): Promise<{ success: boolean; error?: string }> {
+    return this.sendComputerInput(payload);
   }
 
   public async executeTerminalCommand(
@@ -267,18 +289,6 @@ export class ElectronBridgeService {
       exitCode: 1,
       error: 'Terminal execution not available outside Electron.'
     };
-  }
-
-  public async mcpConnect(config: Record<string, unknown> = {}): Promise<StatusResult> {
-    return (await getApi()?.mcpConnect?.(config)) || { success: false, error: 'Transporte MCP no disponible.' };
-  }
-
-  public async mcpCallTool(payload: Record<string, unknown> = {}): Promise<StatusResult> {
-    return (await getApi()?.mcpCallTool?.(payload)) || { success: false, error: 'Transporte MCP no disponible.' };
-  }
-
-  public async mcpDisconnect(serverId: string): Promise<StatusResult> {
-    return (await getApi()?.mcpDisconnect?.(serverId)) || { success: false, error: 'Transporte MCP no disponible.' };
   }
 
   public async reportTelemetry(snapshot: Record<string, unknown>): Promise<StatusResult> {
@@ -397,13 +407,6 @@ export class ElectronBridgeService {
     return {};
   }
 
-  public async memoryLoad(): Promise<MemoryLoadResult> {
-    return (await getApi()?.memoryLoad?.()) ?? { success: false, error: 'Memoria no disponible.' };
-  }
-
-  public async memorySave(memories: Record<string, unknown>[]): Promise<MemorySaveResult> {
-    return (await getApi()?.memorySave?.(memories)) ?? { success: false, error: 'Memoria no disponible.' };
-  }
 
   public async setSecureSecret(key: string, value: string): Promise<StatusResult> {
     const api = getApi();
@@ -443,6 +446,32 @@ export class ElectronBridgeService {
       return await api.showItemInFolder({ scope: 'workspaceApproved', path: targetPath });
     }
     return false;
+  }
+
+  public async captureScreenFresh(): Promise<string> {
+    const api = getApi();
+    if (api?.captureScreenFresh) {
+      const res = await api.captureScreenFresh();
+      return res || '';
+    }
+    const win = typeof window !== 'undefined' ? (window as unknown as Record<string, any>) : null;
+    if (win?.electron?.invoke) {
+      try {
+        const res = await win.electron.invoke('system:capture-screen-fresh');
+        return (res as string) || '';
+      } catch (_) {}
+    }
+    if (win?.electronAPI?.invoke) {
+      try {
+        const res = await win.electronAPI.invoke('system:capture-screen-fresh');
+        return (res as string) || '';
+      } catch (_) {}
+    }
+    if (api?.captureScreenNative) {
+      const res = await api.captureScreenNative({ fresh: true });
+      return res || '';
+    }
+    return '';
   }
 
   public async captureScreenNative(requestOrRegion?: ScreenRegion | ScreenCaptureRequest | null, fresh = false): Promise<string | null> {
@@ -634,22 +663,6 @@ export class ElectronBridgeService {
     return () => {};
   }
 
-  public async openCameraWindow(): Promise<StatusResult> {
-    const api = getApi();
-    if (api?.openCameraWindow) {
-      return await api.openCameraWindow();
-    }
-    return { success: false, error: 'Unavailable' };
-  }
-
-  public async closeCameraWindow(): Promise<StatusResult> {
-    const api = getApi();
-    if (api?.closeCameraWindow) {
-      return await api.closeCameraWindow();
-    }
-    return { success: false, error: 'Unavailable' };
-  }
-
   public async openTelemetryWindow(): Promise<StatusResult> {
     const api = getApi();
     return api?.openTelemetryWindow ? await api.openTelemetryWindow() : { success: false, error: 'Unavailable' };
@@ -658,22 +671,6 @@ export class ElectronBridgeService {
   public async closeTelemetryWindow(): Promise<StatusResult> {
     const api = getApi();
     return api?.closeTelemetryWindow ? await api.closeTelemetryWindow() : { success: false, error: 'Unavailable' };
-  }
-
-  public async isCameraWindowOpen(): Promise<boolean> {
-    const api = getApi();
-    if (api?.isCameraWindowOpen) {
-      return await api.isCameraWindowOpen();
-    }
-    return false;
-  }
-
-  public onCameraWindowState(callback: (state: unknown) => void): () => void {
-    const api = getApi();
-    if (api?.onCameraWindowState) {
-      return api.onCameraWindowState(callback);
-    }
-    return () => {};
   }
 
   // ── Native Windows Media & Spotify Control ───────────────────────────────
@@ -731,124 +728,11 @@ export class ElectronBridgeService {
     return false;
   }
 
-  // ── Brave Browser & Playwright Automation ─────────────────────────────────
-  public async browserNavigate(options: { url: string; timeoutMs?: number }): Promise<{ success: boolean; url: string; title: string; error?: string }> {
-    const api = getApi();
-    if (api?.browserNavigate) {
-      return await api.browserNavigate(options);
-    }
-    return { success: false, url: options.url, title: '', error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserSearch(options: { query: string; engine?: 'google' | 'brave' | 'duckduckgo' }): Promise<{ success: boolean; query: string; url: string; title: string; error?: string }> {
-    const api = getApi();
-    if (api?.browserSearch) {
-      return await api.browserSearch(options);
-    }
-    return { success: false, query: options.query, url: '', title: '', error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserPlayYouTube(options: { query: string; autoPlay?: boolean; timeoutMs?: number }): Promise<{
-    success: boolean;
-    title: string;
-    videoUrl: string;
-    playing: boolean;
-    currentTime: number;
-    duration: number;
-    error?: string;
-  }> {
-    const api = getApi();
-    if (api?.browserPlayYouTube) {
-      return await api.browserPlayYouTube(options);
-    }
-    return {
-      success: false,
-      title: '',
-      videoUrl: '',
-      playing: false,
-      currentTime: 0,
-      duration: 0,
-      error: 'Browser automation not available outside Electron',
-    };
-  }
-
-  public async browserMediaControl(options: {
-    action: 'play' | 'pause' | 'toggle' | 'seek' | 'volume' | 'mute' | 'unmute' | 'fullscreen';
-    value?: number;
-  }): Promise<{ success: boolean; action: string; playing?: boolean; volume?: number; currentTime?: number; duration?: number; error?: string }> {
-    const api = getApi();
-    if (api?.browserMediaControl) {
-      return await api.browserMediaControl(options);
-    }
-    return { success: false, action: options.action, error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserClick(options: { selector: string; timeoutMs?: number }): Promise<{ success: boolean; selector: string; error?: string }> {
-    const api = getApi();
-    if (api?.browserClick) {
-      return await api.browserClick(options);
-    }
-    return { success: false, selector: options.selector, error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserType(options: { selector: string; text: string; pressEnter?: boolean; timeoutMs?: number }): Promise<{ success: boolean; selector: string; error?: string }> {
-    const api = getApi();
-    if (api?.browserType) {
-      return await api.browserType(options);
-    }
-    return { success: false, selector: options.selector, error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserSnapshot(options?: { maxChars?: number }): Promise<{ success: boolean; title: string; url: string; content: string; error?: string }> {
-    const api = getApi();
-    if (api?.browserSnapshot) {
-      return await api.browserSnapshot(options);
-    }
-    return { success: false, title: '', url: '', content: '', error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserTakeScreenshot(options?: { fullPage?: boolean }): Promise<{ success: boolean; base64Png?: string; error?: string }> {
-    const api = getApi();
-    if (api?.browserTakeScreenshot) {
-      return await api.browserTakeScreenshot(options);
-    }
-    return { success: false, error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserEvaluate(options: { script: string }): Promise<{ success: boolean; result?: unknown; error?: string }> {
-    const api = getApi();
-    if (api?.browserEvaluate) {
-      return await api.browserEvaluate(options);
-    }
-    return { success: false, error: 'Browser automation not available outside Electron' };
-  }
-
-  public async browserClose(): Promise<{ success: boolean }> {
-    const api = getApi();
-    if (api?.browserClose) {
-      return await api.browserClose();
-    }
-    return { success: true };
-  }
-
-  public async browserGetStatus(): Promise<{
-    running: boolean;
-    url?: string;
-    title?: string;
-    playing?: boolean;
-    currentTime?: number;
-    duration?: number;
-    browserType?: string;
-    executablePath?: string;
-  }> {
-    const api = getApi();
-    if (api?.browserGetStatus) {
-      return await api.browserGetStatus();
-    }
-    return { running: false };
-  }
 }
 
 export const electronBridge = new ElectronBridgeService();
 export const ElectronBridge = electronBridge;
+export async function getElectronBridge(): Promise<ElectronBridgeService> {
+  return electronBridge;
+}
 export default electronBridge;

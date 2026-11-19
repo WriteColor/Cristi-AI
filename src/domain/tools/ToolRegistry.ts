@@ -2,6 +2,8 @@ import type { IToolHandler, ToolExecutionContext, GeminiFunctionDeclaration } fr
 import type { GeminiLiveToolCall, GeminiLiveToolResponse } from '@/types/gemini.types';
 // @ts-ignore
 import { toolExecutionLogger } from './ToolExecutionLogger.ts';
+// @ts-ignore
+import { toolExecutionVerifier } from './ToolExecutionVerifier.ts';
 
 let logger: any = {
   info: (tag: string, msg: string, ...args: any[]) => {
@@ -15,22 +17,14 @@ let logger: any = {
   }
 };
 
-let mcpClientManager: any = null;
-
 if (typeof globalThis !== 'undefined') {
   if ((globalThis as any).__cristiLogger) logger = (globalThis as any).__cristiLogger;
-  if ((globalThis as any).__cristiMcpClientManager) mcpClientManager = (globalThis as any).__cristiMcpClientManager;
 }
 
 try {
   import('../../infrastructure/logging/logger.js')
     .then(mod => {
       if (mod?.logger) logger = mod.logger;
-    })
-    .catch(() => {});
-  import('../integrations/mcp/MCPClientManager.js')
-    .then(mod => {
-      if (mod?.mcpClientManager) mcpClientManager = mod.mcpClientManager;
     })
     .catch(() => {});
 } catch (_) {}
@@ -72,32 +66,14 @@ export class ToolRegistry {
    * Obtiene el manejador de una herramienta por su nombre o alias federado.
    */
   get(name: string): IToolHandler | undefined {
-    if (this.handlers.has(name)) return this.handlers.get(name);
-    if (name.startsWith('mcp_cristi_spotify_spotify_')) {
-      const alias = 'spotify_' + name.slice('mcp_cristi_spotify_spotify_'.length);
-      if (this.handlers.has(alias)) return this.handlers.get(alias);
-    } else if (name.startsWith('mcp_cristi_spotify_')) {
-      const alias = name.slice('mcp_cristi_spotify_'.length);
-      if (this.handlers.has(alias)) return this.handlers.get(alias);
-      if (this.handlers.has('spotify_' + alias)) return this.handlers.get('spotify_' + alias);
-    } else if (name.startsWith('mcp_cristi_playwright_browser_')) {
-      const alias = 'browser_' + name.slice('mcp_cristi_playwright_browser_'.length);
-      if (this.handlers.has(alias)) return this.handlers.get(alias);
-    } else if (name.startsWith('mcp_cristi_playwright_')) {
-      const alias = name.slice('mcp_cristi_playwright_'.length);
-      if (this.handlers.has(alias)) return this.handlers.get(alias);
-      if (this.handlers.has('browser_' + alias)) return this.handlers.get('browser_' + alias);
-    } else if (name === 'play_youtube_video' || name === 'play_youtube' || name === 'youtube_play') {
-      if (this.handlers.has('browser_play_youtube_video')) return this.handlers.get('browser_play_youtube_video');
-    }
-    return undefined;
+    return this.handlers.get(name);
   }
 
   /**
-   * Verifica si una herramienta o alias federado está registrado.
+   * Verifica si una herramienta está registrada.
    */
   has(name: string): boolean {
-    return Boolean(this.get(name));
+    return this.handlers.has(name);
   }
 
   /**
@@ -188,53 +164,6 @@ export class ToolRegistry {
       }
     }
 
-    // Soporte para herramientas descubiertas dinámicamente vía servidores MCP conectados
-    if (mcpClientManager && (mcpClientManager as any).discoveredTools?.has(name)) {
-      if (context?.signal?.aborted) {
-        const cancelPayload = { status: 'cancelled', message: 'Ejecución de herramienta MCP cancelada por señal de aborto.', cancelled: true };
-        toolExecutionLogger.finishCancelled(loggedId, 'Ejecución de herramienta MCP cancelada por señal de aborto.');
-        return cancelPayload;
-      }
-      try {
-        const result = await (mcpClientManager as any).executeMCPTool(name, args, context?.signal);
-        if (context?.signal?.aborted) {
-          const cancelPayload = { status: 'cancelled', message: 'Ejecución de herramienta MCP cancelada tras invocación.', cancelled: true };
-          toolExecutionLogger.finishCancelled(loggedId, 'Ejecución de herramienta MCP cancelada tras invocación.');
-          return cancelPayload;
-        }
-
-        if (result && typeof result === 'object') {
-          if (result.status === 'cancelled' || result.cancelled === true) {
-            toolExecutionLogger.finishCancelled(loggedId, result.message || 'Ejecución MCP cancelada.');
-            return result;
-          }
-          if (result.status === 'error' || Boolean(result.error)) {
-            const errDetail = result.error || result.message || 'Error en herramienta MCP';
-            toolExecutionLogger.finishError(loggedId, errDetail, result);
-            return result;
-          }
-          if (result.warning) {
-            toolExecutionLogger.finishWarning(loggedId, result, String(result.warning));
-            return result;
-          }
-        }
-
-        toolExecutionLogger.finishSuccess(loggedId, result);
-        return result;
-      } catch (err: any) {
-        const errorMsg = err?.message || String(err);
-        logger.error('TOOL', `Error ejecutando MCP tool "${name}":`, errorMsg);
-        const errorPayload = {
-          status: 'error',
-          name,
-          error: errorMsg,
-          message: errorMsg
-        };
-        toolExecutionLogger.finishError(loggedId, err, errorPayload);
-        return errorPayload;
-      }
-    }
-
     const unknownPayload = {
       status: 'error',
       error: 'unknown_tool',
@@ -287,12 +216,20 @@ export class ToolRegistry {
       context.onToolExecutionEnd?.(name, result);
 
       if (context.isCallCancelled?.(id) || context.signal?.aborted) continue;
+
+      const verifiedOutput = toolExecutionVerifier.verifyAndSanitize(name, args || {}, result);
+      logger.info('TOOL', `Verificación de "${name}":`, {
+        verified_success: verifiedOutput.verified_success,
+        action_completed: verifiedOutput.action_completed,
+        summary: verifiedOutput.execution_summary
+      });
+
       responses.push({
         id,
         name,
         response: {
-          result,
-          output: result
+          result: verifiedOutput,
+          output: verifiedOutput
         }
       });
     }

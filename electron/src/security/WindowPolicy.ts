@@ -23,12 +23,12 @@ export function secureWindow(window: BrowserWindow, kind: WindowKind, url: strin
     const mediaTypes = ('mediaTypes' in details ? details.mediaTypes : []) ?? [];
     const allowed = policy && samePage(details.requestingUrl, policy.url) &&
       details.isMainFrame && permission === 'media' && mediaTypes.length > 0 &&
-      mediaTypes.every(type => type === 'audio' ? policy.kind !== 'camera' : type === 'video' && policy.kind === 'camera');
+      mediaTypes.every(type => type === 'audio' && policy.kind === 'main');
     callback(Boolean(allowed));
   });
   contents.session.setPermissionCheckHandler((sender, permission, _origin, details) => {
     const policy = sender && senderPolicy(sender.id);
     return Boolean(policy && samePage(details.requestingUrl ?? '', policy.url) && permission === 'media' &&
-      (details.mediaType === 'audio' ? policy.kind !== 'camera' : details.mediaType === 'video' && policy.kind === 'camera'));
+      details.mediaType === 'audio' && policy.kind === 'main');
   });
 }

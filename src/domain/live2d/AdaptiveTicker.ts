@@ -72,7 +72,7 @@ export class AdaptiveTicker {
     }
 
     this.activeFps = Math.min(60, Math.max(1, opts.activeFps ?? 60));
-    this.idleFps = Math.max(1, opts.idleFps ?? 24);
+    this.idleFps = Math.max(1, opts.idleFps ?? 60);
     this.inactivityThresholdMs = Math.max(1, opts.inactivityThresholdMs ?? 3000);
     this.autoListenDom = opts.autoListenDom ?? true;
     this.targetElement = opts.targetElement !== undefined ? opts.targetElement : (typeof window !== 'undefined' ? window : null);
@@ -263,39 +263,15 @@ export class AdaptiveTicker {
       nextMode = 'suspended_0';
       nextFps = 0;
       nextBudget = 'suspended';
-    } else if (this.forcedBudget !== null) {
-      nextBudget = this.forcedBudget;
-      if (this.forcedBudget === 'suspended') {
-        nextFps = 0;
-        nextMode = 'suspended_0';
-      } else if (this.forcedBudget === 'idle') {
-        if (now - this.lastActivityTime >= 30000) {
-          nextMode = 'idle_8';
-          nextFps = 8;
-        } else {
-          nextFps = this.idleFps;
-          nextMode = nextFps <= 15 ? 'idle_8' : 'idle_30';
-        }
-      } else {
-        nextFps = this.activeFps;
-        nextMode = nextFps >= 120 ? 'active_144' : 'active_60';
-      }
-    } else if (
-      this.isInteracting ||
-      this.isVoicePlaying ||
-      now - this.lastActivityTime < this.inactivityThresholdMs
-    ) {
-      nextMode = this.activeFps >= 120 ? 'active_144' : 'active_60';
-      nextFps = this.activeFps;
-      nextBudget = 'active';
-    } else if (now - this.lastActivityTime >= 30000) {
-      nextMode = 'idle_8';
-      nextFps = 8;
-      nextBudget = 'idle';
+    } else if (this.forcedBudget === 'suspended') {
+      nextMode = 'suspended_0';
+      nextFps = 0;
+      nextBudget = 'suspended';
     } else {
-      nextFps = this.idleFps;
-      nextMode = nextFps <= 15 ? 'idle_8' : 'idle_30';
-      nextBudget = 'idle';
+      // User decision: Maintain fluid 60 FPS when Live2D is visible to prevent animation stuttering
+      nextFps = this.activeFps;
+      nextMode = 'active_60';
+      nextBudget = (this.isInteracting || this.isVoicePlaying) ? 'active' : 'idle';
     }
 
     if (this.externalFpsCap !== null) {

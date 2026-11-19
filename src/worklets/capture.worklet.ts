@@ -8,6 +8,7 @@ const CHUNK_SAMPLES = 480; // 30ms at 16kHz for responsive turn detection
 class CaptureProcessor extends AudioWorkletProcessor {
   private resampler = new StreamingResampler(sampleRate, 16000);
   private buffer = new Int16Array(CHUNK_SAMPLES);
+  private filterBuffer = new Float32Array(512);
   private index = 0;
   private previousInput = 0;
   private previousOutput = 0;
@@ -16,6 +17,14 @@ class CaptureProcessor extends AudioWorkletProcessor {
   private epoch = 0;
   private highPassEnabled = true;
   private highPassHz = 80;
+  private micGain = 1.0;
+  private alpha = Math.exp(-2 * Math.PI * 80 / sampleRate);
+
+  private updateAlpha(): void {
+    if (this.highPassHz > 0 && sampleRate > 0) {
+      this.alpha = Math.exp(-2 * Math.PI * this.highPassHz / sampleRate);
+    }
+  }
 
   private flush(): void {
     if (this.index > 0) {
@@ -30,16 +39,33 @@ class CaptureProcessor extends AudioWorkletProcessor {
 
   constructor() {
     super();
-    this.port.onmessage = (event: MessageEvent<{ muted?: boolean; epoch?: number; highPassEnabled?: boolean; highPassHz?: number }>) => {
+    this.updateAlpha();
+    this.port.onmessage = (event: MessageEvent<{ muted?: boolean; epoch?: number; highPassEnabled?: boolean; highPassHz?: number; gain?: number }>) => {
+      let shouldResetState = false;
       if (typeof event.data.muted === 'boolean') {
         if (event.data.muted) this.flush();
         this.muted = event.data.muted;
+        shouldResetState = true;
       }
-      if (typeof event.data.epoch === 'number') this.epoch = event.data.epoch;
-      if (typeof event.data.highPassEnabled === 'boolean') this.highPassEnabled = event.data.highPassEnabled;
-      if (typeof event.data.highPassHz === 'number') this.highPassHz = event.data.highPassHz;
-      this.resampler = new StreamingResampler(sampleRate, 16000);
-      this.buffer = new Int16Array(CHUNK_SAMPLES); this.index = this.energy = this.previousInput = this.previousOutput = 0;
+      if (typeof event.data.epoch === 'number') {
+        this.epoch = event.data.epoch;
+        shouldResetState = true;
+      }
+      if (typeof event.data.highPassEnabled === 'boolean') {
+        this.highPassEnabled = event.data.highPassEnabled;
+      }
+      if (typeof event.data.highPassHz === 'number') {
+        this.highPassHz = event.data.highPassHz;
+        this.updateAlpha();
+      }
+      if (typeof event.data.gain === 'number' && event.data.gain > 0) {
+        this.micGain = event.data.gain;
+      }
+      if (shouldResetState) {
+        this.resampler.reset();
+        this.buffer = new Int16Array(CHUNK_SAMPLES);
+        this.index = this.energy = this.previousInput = this.previousOutput = 0;
+      }
     };
   }
 
@@ -48,23 +74,32 @@ class CaptureProcessor extends AudioWorkletProcessor {
     if (!input || this.muted) return true;
     let processedInput = input;
     if (this.highPassEnabled && this.highPassHz > 0) {
-      const filtered = new Float32Array(input.length);
-      const alpha = Math.exp(-2 * Math.PI * this.highPassHz / sampleRate);
+      if (this.filterBuffer.length < input.length) {
+        this.filterBuffer = new Float32Array(input.length);
+      }
+      const filtered = this.filterBuffer.subarray(0, input.length);
+      const alpha = this.alpha;
       for (let i = 0; i < input.length; i++) {
         const value = alpha * (this.previousOutput + input[i] - this.previousInput);
-        this.previousInput = input[i]; this.previousOutput = value;
+        this.previousInput = input[i];
+        this.previousOutput = value;
         filtered[i] = value;
       }
       processedInput = filtered;
     }
-    for (const sample of this.resampler.process(processedInput)) {
-      const clamped = Math.max(-1, Math.min(1, sample));
+    const resampled = this.resampler.process(processedInput);
+    const gain = this.micGain;
+    for (let i = 0; i < resampled.length; i++) {
+      const raw = resampled[i] * gain;
+      const clamped = Math.max(-1, Math.min(1, raw));
       this.buffer[this.index++] = Math.round(clamped * (clamped < 0 ? 32768 : 32767));
       this.energy += clamped * clamped;
       if (this.index === CHUNK_SAMPLES) {
         const pcm = this.buffer;
         this.port.postMessage({ pcm: pcm.buffer, volume: Math.sqrt(this.energy / CHUNK_SAMPLES), epoch: this.epoch }, [pcm.buffer]);
-        this.buffer = new Int16Array(CHUNK_SAMPLES); this.index = 0; this.energy = 0;
+        this.buffer = new Int16Array(CHUNK_SAMPLES);
+        this.index = 0;
+        this.energy = 0;
       }
     }
     return true;

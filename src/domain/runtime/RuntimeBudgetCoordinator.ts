@@ -68,7 +68,7 @@ function derive(input: RuntimeBudgetInput, updatedAt: number): RuntimeBudget {
       profile: 'background', reason: 'settings-window-active', updatedAt,
       audio: { priority: 'critical', maxVisualWorkPerSecond: 1 },
       vision: { recommendedFps: input.visionActive ? 0.5 : 0, allowContinuousCapture: false },
-      live2d: { recommendedFps: 8, allowDecorativeAnimation: false },
+      live2d: { recommendedFps: 60, allowDecorativeAnimation: true },
     };
   }
 
@@ -77,7 +77,7 @@ function derive(input: RuntimeBudgetInput, updatedAt: number): RuntimeBudget {
       profile: 'interactive', reason: input.visionInferenceActive ? 'vision-inference-active' : 'live2d-interaction', updatedAt,
       audio: { priority: 'critical', maxVisualWorkPerSecond: 4 },
       vision: { recommendedFps: input.visionActive ? 2 : 0, allowContinuousCapture: input.visionActive },
-      live2d: { recommendedFps: input.visionInferenceActive ? 15 : 60, allowDecorativeAnimation: !input.callActive },
+      live2d: { recommendedFps: 60, allowDecorativeAnimation: !input.callActive },
     };
   }
 

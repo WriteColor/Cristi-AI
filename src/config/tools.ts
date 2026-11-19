@@ -9,14 +9,9 @@ export interface LiveToolsConfig {
   functionDeclarations: GeminiFunctionDeclaration[];
 }
 
-// Gemini 3.1 executes function calls synchronously. Cosmetic avatar actions
-// must never delay an otherwise simple voice response; the local UI can still
-// invoke them through ToolRegistry when explicitly requested by the user.
-const LIVE_LATENCY_EXEMPT_TOOL_NAMES = new Set([
-  'trigger_companion_gesture',
-  'trigger_model_motion',
-  'move_avatar',
-]);
+// All 6 master tools declare behavior: 'NON_BLOCKING' for Gemini 3.8 Live & Extended Thinking.
+// LIVE_LATENCY_EXEMPT_TOOL_NAMES is empty so all 6 master tools are exposed to Gemini Live.
+const LIVE_LATENCY_EXEMPT_TOOL_NAMES = new Set<string>();
 
 let _toolRegistry: any = null;
 try {
@@ -64,24 +59,15 @@ function sanitizeDeclaration(decl: GeminiFunctionDeclaration): GeminiFunctionDec
   };
 }
 
-export function getLiveToolsConfig(customMcpDeclarations: GeminiFunctionDeclaration[] = []): LiveToolsConfig[] {
+export function getLiveToolsConfig(customDeclarations: GeminiFunctionDeclaration[] = []): LiveToolsConfig[] {
   const baseDeclarations: GeminiFunctionDeclaration[] = _toolRegistry?.getAllDeclarations?.() ?? COMPANION_FUNCTION_DECLARATIONS ?? [];
   const baseNames = new Set(baseDeclarations.map(d => d.name));
 
-  // Deduplicate MCP tools: avoid registering duplicates of tools already present in toolRegistry
-  const filteredMcp = (Array.isArray(customMcpDeclarations) ? customMcpDeclarations : []).filter(decl => {
-    if (baseNames.has(decl.name)) return false;
-    const stripped = decl.name
-      .replace(/^mcp_cristi_playwright_/, '')
-      .replace(/^mcp_cristi_spotify_/, '');
-    if (baseNames.has(stripped)) return false;
-    if (baseNames.has('spotify_' + stripped)) return false;
-    return true;
-  });
+  const filteredCustom = (Array.isArray(customDeclarations) ? customDeclarations : []).filter(decl => !baseNames.has(decl.name));
 
   const allDeclarations: GeminiFunctionDeclaration[] = [
     ...baseDeclarations.filter(({ name }) => !LIVE_LATENCY_EXEMPT_TOOL_NAMES.has(name)),
-    ...filteredMcp
+    ...filteredCustom
   ].map(sanitizeDeclaration);
 
   return [

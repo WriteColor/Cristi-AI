@@ -94,9 +94,7 @@ export const EVENTS = {
   // Futuristic HUD Toast Notifications
   TOAST_TRIGGERED: 'toast_triggered',
 
-  // Dynamic Desktop Tactical Widgets & Alarms
-  WIDGET_TRIGGERED: 'widget_triggered',
-  WIDGET_DISMISSED: 'widget_dismissed',
+  // Dynamic Alarms
   ALARM_TRIGGERED: 'alarm_triggered',
   ALARM_APPROACHING: 'alarm_approaching'
 } as const;

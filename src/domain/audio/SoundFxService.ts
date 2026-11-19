@@ -36,6 +36,15 @@ export class SoundFxService {
     }
   }
 
+  public async setSinkId(deviceId: string): Promise<void> {
+    this.init();
+    if (this.audioCtx && typeof (this.audioCtx as any).setSinkId === 'function') {
+      try {
+        await (this.audioCtx as any).setSinkId(deviceId === 'default' ? '' : deviceId);
+      } catch {}
+    }
+  }
+
   /** Subtle crisp UI click blip (8ms) */
   public playClick(): void {
     if (!this.isEnabled) return;

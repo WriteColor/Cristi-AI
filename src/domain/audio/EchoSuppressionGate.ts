@@ -25,9 +25,9 @@ export class EchoSuppressionGate {
 
   constructor(options: EchoSuppressionGateOptions = {}) {
     this.hangoverMs = options.hangoverMs ?? 150;
-    this.allowBargeIn = options.allowBargeIn ?? true;
+    this.allowBargeIn = options.allowBargeIn ?? false;
     this.adaptiveSoftGate = options.adaptiveSoftGate ?? false;
-    this.minBargeInRms = options.minBargeInRms ?? 0.008;
+    this.minBargeInRms = options.minBargeInRms ?? 0.002;
   }
 
   private calculateRms(buffer: ArrayBuffer): number {
@@ -67,28 +67,25 @@ export class EchoSuppressionGate {
 
   recordPlayoutEnded(now?: number): void {
     this.isPlaying = false;
+    this.isSpeaking = false;
     this.lastPlayoutEndedAt = now !== undefined ? now : performance.now();
     this.lastPlayoutExplicit = now !== undefined;
   }
 
   canTransmit(pcmData?: ArrayBuffer | number, now?: number): boolean {
-    const isPlayingOrSpeaking = this.isSpeaking || this.isPlaying;
+    if (this.isToolExecuting) return false;
 
-    // 1. Barge-in support: Allow microphone packets to flow to Gemini Live while assistant speaks
-    // so Google's server-side VAD can detect user voice and emit `interrupted: true`.
-    if (this.allowBargeIn) {
-      if (isPlayingOrSpeaking && this.adaptiveSoftGate && pcmData instanceof ArrayBuffer) {
+    const isPlayingOrSpeaking = this.isSpeaking || this.isPlaying;
+    if (isPlayingOrSpeaking) {
+      if (this.allowBargeIn && this.adaptiveSoftGate && pcmData instanceof ArrayBuffer) {
         const rms = this.calculateRms(pcmData);
         if (rms < this.minBargeInRms) {
-          return false; // Soft gate below threshold to reduce residual speaker bleed
+          return false;
         }
+        return true;
       }
-      return true;
+      return false;
     }
-
-    // 2. Strict gating fallback when barge-in is explicitly disabled
-    if (this.isToolExecuting) return false;
-    if (isPlayingOrSpeaking) return false;
 
     const currentTime = typeof now === 'number' ? now : performance.now();
     const baseEndedAt = (typeof now === 'number' && !this.lastPlayoutExplicit && this.lastPlayoutEndedAt !== -Infinity)

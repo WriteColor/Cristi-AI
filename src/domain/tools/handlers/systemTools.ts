@@ -831,25 +831,5 @@ export const launchAppHandler: IToolHandler = {
   }
 };
 
-export const systemTools: IToolHandler[] = [
-  getCurrentTimeAndDateHandler,
-  getWeatherHandler,
-  systemDiagnosticsHandler,
-  executeSystemCommandHandler,
-  executeTerminalCommandHandler,
-  readFileHandler,
-  writeFileHandler,
-  deleteFileHandler,
-  moveFileHandler,
-  listDirectoryHandler,
-  searchDirectoryHandler,
-  focusWindowHandler,
-  manageWindowHandler,
-  listInstalledAppsHandler,
-  launchAppHandler,
-  getClipboardHandler,
-  setClipboardHandler,
-  getRunningProcessesHandler,
-  openFileOrFolderHandler,
-  openSystemAppOrLinkHandler
-];
+export { systemCommandHandler, systemCommandTools } from './systemCommandTools';
+export const systemTools: IToolHandler[] = [];

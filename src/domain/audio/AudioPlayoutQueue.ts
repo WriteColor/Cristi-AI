@@ -15,9 +15,9 @@ export class AudioPlayoutQueue {
   private meanArrivalInterval = 0;
 
   get targetMs(): number {
-    // A 60 ms initial reservoir keeps short native-audio packets continuous
-    // under renderer scheduling jitter while remaining conversationally fast.
-    return Math.max(60, Math.min(180, 60 + this.jitterMs * 2));
+    // A 120ms initial reservoir provides an unshakeable cushion against Live2D render frame drops
+    // and network packet arrival variance without introducing noticeable conversational delay.
+    return Math.max(120, Math.min(260, 120 + this.jitterMs * 2));
   }
 
   /**

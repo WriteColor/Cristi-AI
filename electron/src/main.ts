@@ -30,9 +30,9 @@ app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('disable-software-rasterizer');
-app.commandLine.appendSwitch('enable-transparent-visuals');
+
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('enable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 setupAppLifecycle({
   rootDir: ROOT_DIR,
   onReady: async () => {
@@ -65,20 +65,21 @@ setupAppLifecycle({
       () => windowManager.isSettingsActive()
     );
 
-    // 5. Development Live-Reload: auto-relaunch Electron when electron/src is recompiled by esbuild watch
-    if (!app.isPackaged) {
-      try {
-        const distFile = path.join(__dirname, 'main.cjs');
-        let debounceTimer: NodeJS.Timeout | null = null;
-        fs.watch(distFile, () => {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            console.log('[Dev] Modificación detectada en proceso principal. Reiniciando Electron...');
-            app.relaunch();
+    // 5. Development Orphan Watchdog: if the terminal (pnpm dev) closes abruptly, exit immediately
+    if (!app.isPackaged && process.env.PARENT_PID) {
+      const parentPid = parseInt(process.env.PARENT_PID, 10);
+      if (!isNaN(parentPid) && parentPid > 0) {
+        const parentWatchdog = setInterval(() => {
+          try {
+            process.kill(parentPid, 0);
+          } catch (_) {
+            clearInterval(parentWatchdog);
+            console.log('[Dev] Terminal de desarrollo desconectada. Finalizando Electron...');
             app.exit(0);
-          }, 300);
-        });
-      } catch (_) {}
+          }
+        }, 1000);
+        parentWatchdog.unref();
+      }
     }
 
     console.log('[Main] ✓ Cristi AI Companion initialized successfully.');

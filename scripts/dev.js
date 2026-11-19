@@ -1,6 +1,7 @@
 import { spawn, execSync } from 'node:child_process';
 import path from 'node:path';
 import http from 'node:http';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -26,12 +27,20 @@ export function killProcessTree(pid) {
     } catch (_) {}
   } else {
     try {
-      process.kill(-pid, 'SIGTERM');
+      process.kill(-pid, 'SIGKILL');
     } catch (_) {
       try {
-        process.kill(pid, 'SIGTERM');
+        process.kill(pid, 'SIGKILL');
       } catch (_) {}
     }
+  }
+}
+
+export function cleanupNativeHelpers() {
+  if (process.platform === 'win32') {
+    try {
+      execSync('taskkill /IM CristiInput.exe /F', { stdio: 'ignore' });
+    } catch (_) {}
   }
 }
 
@@ -67,6 +76,9 @@ export async function waitForServer(url, timeoutMs = 25000) {
 export async function startDev() {
   console.log('\x1b[36m[Dev]\x1b[0m Iniciando entorno de desarrollo Cristi AI...');
 
+  // Limpiar helpers o procesos huérfanos previos
+  cleanupNativeHelpers();
+
   // 1. Iniciar Vite
   const viteChild = spawn(process.execPath, [viteBinary], {
     cwd: ROOT_DIR,
@@ -81,19 +93,38 @@ export async function startDev() {
     env: { ...process.env, NODE_ENV: 'development' },
   });
 
+  let electronChild = null;
+  let isRestarting = false;
   let isShuttingDown = false;
+  let watcher = null;
+
   const cleanup = (code = 0) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
 
-    killProcessTree(buildChild.pid);
-    killProcessTree(viteChild.pid);
+    if (watcher) {
+      try { watcher.close(); } catch (_) {}
+      watcher = null;
+    }
 
+    if (electronChild?.pid) {
+      killProcessTree(electronChild.pid);
+      electronChild = null;
+    }
+    if (buildChild?.pid) {
+      killProcessTree(buildChild.pid);
+    }
+    if (viteChild?.pid) {
+      killProcessTree(viteChild.pid);
+    }
+
+    cleanupNativeHelpers();
     process.exit(code);
   };
 
   process.on('SIGINT', () => cleanup(0));
   process.on('SIGTERM', () => cleanup(0));
+  process.on('beforeExit', () => cleanup(0));
   process.on('exit', () => cleanup(0));
 
   viteChild.on('exit', (code) => {
@@ -119,16 +150,68 @@ export async function startDev() {
     return;
   }
 
-  // 4. Iniciar Electron
-  const electronChild = spawn(electronBinary, ['electron/main.cjs'], {
-    cwd: ROOT_DIR,
-    stdio: 'inherit',
-    env: { ...process.env, NODE_ENV: 'development' },
-  });
+  // 4. Lanzar y Supervisar Electron
+  const startElectron = () => {
+    if (isShuttingDown) return;
 
-  electronChild.on('exit', (code) => {
-    cleanup(code ?? 0);
-  });
+    electronChild = spawn(electronBinary, ['electron/main.cjs'], {
+      cwd: ROOT_DIR,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        NODE_ENV: 'development',
+        PARENT_PID: String(process.pid),
+      },
+    });
+
+    electronChild.on('exit', (code, signal) => {
+      if (isRestarting || isShuttingDown) return;
+
+      if (code === 0 || signal === 'SIGTERM') {
+        console.log('\n\x1b[36m[Dev]\x1b[0m Aplicación cerrada por el usuario. Deteniendo entorno de desarrollo...');
+        cleanup(0);
+      } else {
+        console.warn(`\n\x1b[33m[Dev]\x1b[0m Proceso de Electron finalizó (código ${code ?? 'N/A'}, señal ${signal ?? 'N/A'}).`);
+        console.log('\x1b[90m[Dev] El servidor Vite sigue activo en la terminal. Modifica el código en electron/src para reiniciar automáticamente, o pulsa Ctrl+C para salir.\x1b[0m\n');
+        electronChild = null;
+      }
+    });
+  };
+
+  const restartElectron = () => {
+    if (isShuttingDown) return;
+    isRestarting = true;
+    console.log('\n\x1b[35m[Dev]\x1b[0m Cambios detectados en proceso principal. Reiniciando Electron sin cerrar la terminal...');
+
+    if (electronChild?.pid) {
+      killProcessTree(electronChild.pid);
+      electronChild = null;
+    }
+
+    setTimeout(() => {
+      isRestarting = false;
+      startElectron();
+    }, 300);
+  };
+
+  // Observar compilados de Electron para reinicio en caliente
+  const distDir = path.join(ROOT_DIR, 'electron/dist');
+  let watchDebounce = null;
+  if (fs.existsSync(distDir)) {
+    try {
+      watcher = fs.watch(distDir, (eventType, filename) => {
+        if (isShuttingDown) return;
+        if (filename && (filename === 'main.cjs' || filename.endsWith('.preload.cjs'))) {
+          if (watchDebounce) clearTimeout(watchDebounce);
+          watchDebounce = setTimeout(() => {
+            restartElectron();
+          }, 350);
+        }
+      });
+    } catch (_) {}
+  }
+
+  startElectron();
 }
 
 // Ejecutar si se invoca como script principal

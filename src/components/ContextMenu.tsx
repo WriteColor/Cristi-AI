@@ -20,7 +20,6 @@ import { useClickThrough } from '../hooks/useClickThrough.js';
 import { electronBridge } from '../services/desktop/ElectronBridge.js';
 import { soundFxService } from '../domain/audio/SoundFxService.js';
 import { useCompanionStore } from '../stores/useCompanionStore.js';
-import { useVisionStore } from '../stores/useVisionStore.js';
 import { useSettingsStore } from '../stores/useSettingsStore.js';
 
 export interface ContextMenuDropdownOption {
@@ -123,15 +122,12 @@ export interface ContextMenuProps {
   isAlwaysOnTop?: boolean;
   onToggleAlwaysOnTop?: () => void;
   onOpenSettings?: () => void;
-  onOpenRegionPicker?: () => void;
   onOpenVoiceEnrollment?: () => void;
   onTogglePerformanceHUD?: () => void;
   onSwitchAiModel?: (id: string) => void;
   onSwitchVoice?: (voice: string) => void;
   activeAiModelId?: string;
   activeVoiceName?: string;
-  onToggleCamera?: () => void;
-  isCameraActive?: boolean;
   onToggleBackdrop?: () => void;
   isSolidBackdrop?: boolean;
   onTriggerRandomGesture?: () => void;
@@ -140,8 +136,6 @@ export interface ContextMenuProps {
   isZenMode?: boolean;
   onToggleZenMode?: () => void;
   onMinimizeToTray?: () => void;
-  showWidgets?: boolean;
-  onToggleWidgets?: () => void;
   isClickThroughEnabled?: boolean;
   onToggleClickThrough?: () => void;
   isMuted?: boolean;
@@ -163,16 +157,6 @@ export const ContextMenu: React.FC<ContextMenuProps> = React.memo(function Conte
   const switchAiModel = useSettingsStore((s) => s.switchAiModel);
   const switchVoice = useSettingsStore((s) => s.switchVoice);
   const openSettings = useSettingsStore((s) => s.handleOpenSettings);
-  const openRegionPicker = useVisionStore((s) => s.openRegionPicker);
-  const isScreenWatchActive = useVisionStore((s) => s.isScreenWatchActive);
-  const isCameraActive = useVisionStore((s) => s.isCameraActive);
-  const captureMode = useVisionStore((s) => s.captureMode);
-  const targetWindowId = useVisionStore((s) => s.targetWindowId);
-  const availableWindows = useVisionStore((s) => s.availableWindows);
-  const refreshSources = useVisionStore((s) => s.refreshSources);
-  const setTargetWindow = useVisionStore((s) => s.setTargetWindow);
-  const startVisionPipeline = useVisionStore((s) => s.startVisionPipeline);
-  const stopVisionPipeline = useVisionStore((s) => s.stopVisionPipeline);
 
   const isOpen = props.isOpen !== undefined ? props.isOpen : storeContextMenu.isOpen;
   const position = props.position !== undefined ? props.position : storeContextMenu;
@@ -182,7 +166,6 @@ export const ContextMenu: React.FC<ContextMenuProps> = React.memo(function Conte
   const isAlwaysOnTop = props.isAlwaysOnTop !== undefined ? props.isAlwaysOnTop : storeAlwaysOnTop;
   const onToggleAlwaysOnTop = props.onToggleAlwaysOnTop || toggleAlwaysOnTop;
   const onOpenSettings = props.onOpenSettings || openSettings;
-  const onOpenRegionPicker = props.onOpenRegionPicker || openRegionPicker;
   const onTogglePerformanceHUD = props.onTogglePerformanceHUD || (() => { void electronBridge.openTelemetryWindow(); });
   const onSwitchAiModel = props.onSwitchAiModel || switchAiModel;
   const onSwitchVoice = props.onSwitchVoice || switchVoice;
@@ -191,14 +174,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = React.memo(function Conte
   const menuRef = useRef<HTMLDivElement>(null);
   const [activeSection, setActiveSection] = useState<'ai' | 'tools' | null>(null);
 
-  // Resetear estado interno cada vez que el menú se abre de nuevo y precargar fuentes
+  // Resetear estado interno cada vez que el menú se abre de nuevo
   useEffect(() => {
     if (isOpen) {
       setActiveSection(null);
       electronBridge.setIgnoreMouseEvents(false);
-      void refreshSources();
     }
-  }, [isOpen, refreshSources]);
+  }, [isOpen]);
 
   const { interactiveProps } = useClickThrough();
 
@@ -368,7 +350,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = React.memo(function Conte
           )}
         </div>
 
-        {/* ── 4. CATEGORÍA: HERRAMIENTAS TÁCTICAS & VISIÓN ────────────────── */}
+        {/* ── 4. CATEGORÍA: AVATAR & RENDIMIENTO ────────────────── */}
         <div className="border border-zinc-800/80 rounded-sm bg-zinc-900/30">
           <button
             type="button"
@@ -377,135 +359,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = React.memo(function Conte
           >
             <div className="flex items-center gap-2">
               <Sliders size={13} className="text-zinc-400" />
-              <span>Herramientas &amp; Visión</span>
+              <span>Avatar &amp; Rendimiento</span>
             </div>
             {activeSection === 'tools' ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           </button>
 
           {activeSection === 'tools' && (
             <div className="p-1.5 border-t border-zinc-800/60 bg-zinc-950/50 space-y-0.5">
-              {/* Visión: Pantalla Completa */}
-              <button
-                type="button"
-                className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-sm transition-colors text-left font-mono cursor-pointer"
-                onClick={() => {
-                  soundFxService.playClick();
-                  void startVisionPipeline({ mode: 'fullscreen', displayId: 'primary' });
-                  onClose?.();
-                }}
-              >
-                <Monitor size={12} className="text-emerald-400 shrink-0" />
-                <span>Visión: Pantalla 1 (0.5 FPS)</span>
-              </button>
-
-              {/* Visión: Región Específica */}
-              <button
-                type="button"
-                className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-sm transition-colors text-left font-mono cursor-pointer"
-                onClick={() => {
-                  soundFxService.playClick();
-                  onOpenRegionPicker?.();
-                  onClose?.();
-                }}
-              >
-                <Monitor size={12} className="text-cyan-400 shrink-0" />
-                <span>Visión: Región Interactiva</span>
-              </button>
-
-              {/* Visión: Cámara Web */}
-              <button
-                type="button"
-                className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-sm transition-colors text-left font-mono cursor-pointer"
-                onClick={() => {
-                  soundFxService.playClick();
-                  void startVisionPipeline({ mode: 'camera' });
-                  onClose?.();
-                }}
-              >
-                <Eye size={12} className="text-sky-400 shrink-0" />
-                <span>Visión: Cámara Web (0.5 FPS)</span>
-              </button>
-
-              {/* Visión: Ventana de Aplicación */}
-              <div className="pt-1 pb-1 border-t border-zinc-800/60 mt-1">
-                <div className="flex items-center justify-between px-2 py-0.5 text-[10px] text-zinc-500 uppercase font-bold font-mono">
-                  <span>Ventanas Activas</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      soundFxService.playClick();
-                      void refreshSources();
-                    }}
-                    className="text-[10px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1 cursor-pointer"
-                    title="Actualizar ventanas"
-                  >
-                    <RefreshCw size={9} />
-                  </button>
-                </div>
-                <div className="max-h-24 overflow-y-auto space-y-0.5 mt-0.5 pr-0.5">
-                  {availableWindows.length > 0 ? (
-                    availableWindows.slice(0, 6).map((w) => {
-                      const isSelected = isScreenWatchActive && captureMode === 'window' && targetWindowId === w.id;
-                      return (
-                        <button
-                          key={w.id}
-                          type="button"
-                          className={`w-full flex items-center justify-between px-2 py-1 text-[11px] rounded-sm transition-colors text-left font-mono cursor-pointer truncate ${
-                            isSelected
-                              ? 'bg-zinc-800 border border-purple-600/80 text-purple-300'
-                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                          }`}
-                          onClick={() => {
-                            soundFxService.playClick();
-                            setTargetWindow(w.id, w.title);
-                            void startVisionPipeline({ mode: 'window', windowId: w.id, windowTitle: w.title });
-                            onClose?.();
-                          }}
-                          title={w.title}
-                        >
-                          <span className="flex items-center gap-1.5 truncate">
-                            {w.thumbnail ? (
-                              <img src={w.thumbnail} alt="" className="w-3.5 h-3.5 rounded-xs object-contain shrink-0" />
-                            ) : (
-                              <AppWindow size={11} className={isSelected ? 'text-purple-400 shrink-0' : 'text-zinc-500 shrink-0'} />
-                            )}
-                            <span className="truncate">{w.title}</span>
-                          </span>
-                          {isSelected && <Check size={10} className="shrink-0 text-purple-400" />}
-                        </button>
-                      );
-                    })
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void refreshSources()}
-                      className="w-full text-left py-0.5 px-2 text-[10px] text-zinc-500 hover:text-zinc-300 italic flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw size={9} />
-                      <span>Escanear ventanas abiertas...</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {(isScreenWatchActive || isCameraActive) && (
-                <button
-                  type="button"
-                  className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-rose-300 hover:text-white hover:bg-rose-950/60 rounded-sm transition-colors text-left font-mono cursor-pointer"
-                  onClick={() => {
-                    soundFxService.playClick();
-                    stopVisionPipeline();
-                    onClose?.();
-                  }}
-                >
-                  <EyeOff size={12} className="text-rose-400 shrink-0" />
-                  <span>Detener Toda Visión</span>
-                </button>
-              )}
-
-              <div className="my-1 border-t border-zinc-800/60" />
-
               <button
                 type="button"
                 className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-sm transition-colors text-left font-mono cursor-pointer"

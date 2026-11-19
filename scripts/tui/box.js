@@ -1,4 +1,4 @@
-import { getVisibleWidth, padRight, padCenter, truncate } from './stringWidth.js';
+import { getVisibleWidth, padRight, padCenter, truncate, wrapLine } from './stringWidth.js';
 
 export const BORDERS = {
   topLeft: '┌',
@@ -25,8 +25,14 @@ export const COLORS = {
   white: '\x1b[37m'
 };
 
-export function drawBox({ title = '', width = 70, lines = [], borderColor = COLORS.cyan }) {
-  const innerWidth = width - 2;
+export function getTerminalWidth() {
+  const termCols = (process.stdout.isTTY && process.stdout.columns) ? process.stdout.columns : 88;
+  return Math.max(84, Math.min(termCols - 2, 108));
+}
+
+export function drawBox({ title = '', width, lines = [], borderColor = COLORS.cyan }) {
+  const targetWidth = width || getTerminalWidth();
+  const innerWidth = targetWidth - 2;
   const output = [];
 
   // 1. Línea superior con título centrado si existe
@@ -47,14 +53,19 @@ export function drawBox({ title = '', width = 70, lines = [], borderColor = COLO
     output.push(`${borderColor}${BORDERS.topLeft}${BORDERS.horizontal.repeat(innerWidth)}${BORDERS.topRight}${COLORS.reset}`);
   }
 
-  // 2. Líneas de contenido perfectamente ajustadas al ancho interior
-  for (const line of lines) {
-    if (line === '---') {
+  // 2. Líneas de contenido (wrap completo sin recortar jamás con puntos suspensivos)
+  for (const rawLine of lines) {
+    if (rawLine === '---') {
       output.push(`${borderColor}${BORDERS.dividerLeft}${BORDERS.dividerHorizontal.repeat(innerWidth)}${BORDERS.dividerRight}${COLORS.reset}`);
     } else {
-      const truncatedLine = truncate(line, innerWidth);
-      const paddedLine = padRight(truncatedLine, innerWidth);
-      output.push(`${borderColor}${BORDERS.vertical}${COLORS.reset}${paddedLine}${borderColor}${BORDERS.vertical}${COLORS.reset}`);
+      const splitLines = String(rawLine).split('\n');
+      for (const line of splitLines) {
+        const wrappedLines = wrapLine(line, innerWidth);
+        for (const subLine of wrappedLines) {
+          const paddedLine = padRight(subLine, innerWidth);
+          output.push(`${borderColor}${BORDERS.vertical}${COLORS.reset}${paddedLine}${borderColor}${BORDERS.vertical}${COLORS.reset}`);
+        }
+      }
     }
   }
 
@@ -64,19 +75,22 @@ export function drawBox({ title = '', width = 70, lines = [], borderColor = COLO
 }
 
 export function drawRow(label, value, width) {
-  const inner = width - 4; // Borde y padding
+  const targetWidth = width || getTerminalWidth();
+  const inner = targetWidth - 4; // Borde y padding
   const labelWidth = getVisibleWidth(label);
   const valueWidth = getVisibleWidth(value);
   const availableSpace = inner - labelWidth - valueWidth;
-  if (availableSpace <= 0) {
-    return `${label}: ${value}`;
+  if (availableSpace >= 1) {
+    return ` ${label}${' '.repeat(availableSpace)}${value} `;
   }
-  return ` ${label}${' '.repeat(availableSpace)}${value} `;
+  // Si no cabe en una sola línea, desglosar en fila indentada sin cortar
+  return ` ${label}\n   ${COLORS.gray}↳ ${value}${COLORS.reset}`;
 }
 
 export default {
   BORDERS,
   COLORS,
+  getTerminalWidth,
   drawBox,
   drawRow
 };

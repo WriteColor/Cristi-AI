@@ -1,6 +1,6 @@
 import { electronBridge } from '../../services/desktop/ElectronBridge';
 import { toastService } from '../../infrastructure/notifications/toastService';
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import {
   Key,
   Cpu,
@@ -13,37 +13,13 @@ import {
   CheckCircle2,
   FileCode,
   Folder,
-  FolderCheck,
-  Plus,
-  Trash2,
-  Monitor,
-  Download,
-  FileText,
-  Image,
-  Film,
-  Music,
   AppWindow,
   RefreshCw
 } from 'lucide-react';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useVisionStore } from '../../stores/useVisionStore.js';
-import type { AllowedFoldersConfig } from '@/types';
 import { GEMINI_MODELS_LIST, SYSTEM_PERSONA_PROMPT } from '../../config/models.js';
 import { soundFxService } from '../../domain/audio/SoundFxService.js';
-
-const SYSTEM_FOLDERS: Array<{
-  key: keyof AllowedFoldersConfig;
-  name: string;
-  sublabel: string;
-  icon: React.ElementType;
-}> = [
-  { key: 'desktop', name: 'Escritorio', sublabel: 'Desktop', icon: Monitor },
-  { key: 'downloads', name: 'Descargas', sublabel: 'Downloads', icon: Download },
-  { key: 'documents', name: 'Documentos', sublabel: 'Documents', icon: FileText },
-  { key: 'pictures', name: 'Imágenes', sublabel: 'Pictures', icon: Image },
-  { key: 'videos', name: 'Vídeos', sublabel: 'Videos', icon: Film },
-  { key: 'music', name: 'Música', sublabel: 'Music', icon: Music },
-];
 
 export const GeneralTab: React.FC = () => {
   const hasCredential = useSettingsStore(s => s.config.hasGeminiCredential);
@@ -55,13 +31,6 @@ export const GeneralTab: React.FC = () => {
   const workspacePath = useSettingsStore((s) => s.config.workspacePath);
   const setField = useSettingsStore((s) => s.setField);
 
-  // Allowed folders state and actions
-  const allowedFolders = useSettingsStore(s => s.config.allowedFolders || s.allowedFolders);
-  const customAllowedPaths = useSettingsStore(s => s.config.customAllowedPaths || s.customAllowedPaths || []);
-  const setAllowedFolder = useSettingsStore(s => s.setAllowedFolder);
-  const addCustomAllowedPath = useSettingsStore(s => s.addCustomAllowedPath);
-  const removeCustomAllowedPath = useSettingsStore(s => s.removeCustomAllowedPath);
-
   // Vision store state and actions for capturable windows
   const availableWindows = useVisionStore(s => s.availableWindows);
   const targetWindowId = useVisionStore(s => s.targetWindowId);
@@ -69,25 +38,8 @@ export const GeneralTab: React.FC = () => {
   const setCaptureMode = useVisionStore(s => s.setCaptureMode);
   const refreshSources = useVisionStore(s => s.refreshSources);
 
-  const [systemFoldersPaths, setSystemFoldersPaths] = useState<Record<string, string>>({});
-
   useEffect(() => {
-    let isMounted = true;
     refreshSources().catch(() => {});
-    if (electronBridge && typeof electronBridge.getSystemFolders === 'function') {
-      electronBridge.getSystemFolders()
-        .then((folders: Record<string, string>) => {
-          if (isMounted && folders) {
-            setSystemFoldersPaths(folders);
-          }
-        })
-        .catch((err: unknown) => {
-          console.warn('[GeneralTab] Error obteniendo carpetas del sistema:', err);
-        });
-    }
-    return () => {
-      isMounted = false;
-    };
   }, [refreshSources]);
 
   const handleSelectWorkspace = async () => {
@@ -101,25 +53,6 @@ export const GeneralTab: React.FC = () => {
     } catch (error) {
       toastService.error(String(error));
     }
-  };
-
-  const handleAddCustomAllowedPath = async () => {
-    soundFxService.playClick();
-    try {
-      const res = await electronBridge.approveWorkspace();
-      if (res?.success && res.path) {
-        addCustomAllowedPath(res.path);
-        toastService.info('Ruta autorizada agregada', res.path);
-      }
-    } catch (error) {
-      toastService.error(String(error));
-    }
-  };
-
-  const handleRemoveCustomAllowedPath = (pathToRemove: string) => {
-    soundFxService.playClick();
-    removeCustomAllowedPath(pathToRemove);
-    toastService.info('Ruta removida', pathToRemove);
   };
 
   const isDefaultPrompt = systemPrompt.trim() === SYSTEM_PERSONA_PROMPT.trim();
@@ -136,189 +69,50 @@ export const GeneralTab: React.FC = () => {
         </p>
       </div>
 
-      {/* Carpetas del Sistema & Workspace Autorizados */}
-      <div className="flex flex-col gap-4 border border-zinc-800 bg-zinc-900/40 p-4 rounded-sm">
-        <div className="flex items-center justify-between">
+      {/* Workspace Principal del Proyecto */}
+      <div className="border border-zinc-800 bg-zinc-900/40 p-4 rounded-sm flex flex-col gap-2.5">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <FolderCheck size={15} className="text-emerald-400" />
+            <Folder size={15} className="text-cyan-400" />
             <h3 className="text-xs font-mono font-semibold text-zinc-100 uppercase tracking-wide">
-              Carpetas del Sistema & Workspace Autorizados
+              Workspace Principal del Proyecto
             </h3>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-400 border border-zinc-700/40">
-            Control de Acceso al Sistema de Archivos
-          </span>
+          <button
+            type="button"
+            className="flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 hover:border-zinc-600 text-zinc-200 rounded transition-colors cursor-pointer"
+            onClick={handleSelectWorkspace}
+          >
+            <Folder size={13} />
+            <span>Seleccionar carpeta</span>
+          </button>
         </div>
-
-        <p className="text-[11px] text-zinc-400 leading-relaxed">
-          Define las carpetas y unidades donde Cristi tiene permiso de lectura, creación y manipulación de archivos. Puedes permitir o bloquear el acceso a las ubicaciones estándar del sistema y registrar rutas adicionales.
+        <p className="text-[11px] text-zinc-400">
+          Carpeta de trabajo autorizada para lectura, creación y manipulación de archivos por las herramientas de Cristi.
         </p>
-
-        {/* Workspace Principal */}
-        <div className="border border-zinc-800/80 bg-zinc-950/50 p-3 rounded-sm flex flex-col gap-2.5">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <Folder size={14} className="text-cyan-400" />
-              <span className="text-xs font-mono font-medium text-zinc-200 uppercase tracking-wide">
-                Workspace Principal del Proyecto
-              </span>
-            </div>
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 hover:border-zinc-600 text-zinc-200 rounded transition-colors cursor-pointer"
-              onClick={handleSelectWorkspace}
-            >
-              <Folder size={13} />
-              <span>Seleccionar carpeta para herramientas</span>
-            </button>
-          </div>
-          <p className="text-[11px] text-zinc-400">
-            Cristi podrá leer y escribir archivos dentro de esta carpeta de trabajo principal durante la sesión actual.
-          </p>
-          <div className="p-2 bg-zinc-900/90 border border-zinc-800 rounded font-mono text-[10px] break-all flex items-center justify-between">
-            <div className="min-w-0 flex-1 mr-2">
-              <span className="text-zinc-500 font-bold uppercase mr-2">Ruta actual:</span>
-              <span className={workspacePath ? 'text-emerald-400' : 'text-zinc-600'}>
-                {workspacePath || 'Ninguna carpeta seleccionada'}
-              </span>
-            </div>
-            {workspacePath && (
-              <span className="shrink-0 text-[9px] font-mono text-emerald-400/80 bg-emerald-950/40 border border-emerald-900/40 px-1.5 py-0.5 rounded">
-                ACTIVO
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Ubicaciones Estándar del Sistema */}
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-mono text-zinc-300 font-semibold uppercase tracking-wider">
-              Ubicaciones Estándar del Sistema Operativo
-            </span>
-            <span className="text-[10px] font-mono text-zinc-500">
-              Acceso directo por rutas absolutas o alias relativos
+        <div className="p-2.5 bg-zinc-950/80 border border-zinc-800 rounded font-mono text-[11px] break-all flex items-center justify-between">
+          <div className="min-w-0 flex-1 mr-2">
+            <span className="text-zinc-500 font-bold uppercase mr-2">Ruta autorizada:</span>
+            <span className={workspacePath ? 'text-emerald-400' : 'text-zinc-500'}>
+              {workspacePath || 'Directorio del proyecto por defecto'}
             </span>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {SYSTEM_FOLDERS.map((item) => {
-              const isEnabled = allowedFolders?.[item.key] ?? true;
-              const resolvedPath = systemFoldersPaths[item.key] || '';
-              const ItemIcon = item.icon;
-
-              return (
-                <div
-                  key={item.key}
-                  className="flex flex-col justify-between p-3 rounded bg-zinc-950/60 border border-zinc-800/80 hover:border-zinc-700/80 transition-all gap-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className={`p-1.5 rounded ${isEnabled ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-900/40' : 'bg-zinc-800/60 text-zinc-500 border border-zinc-800'}`}>
-                        <ItemIcon size={14} />
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-xs font-medium text-zinc-200 block truncate">
-                          {item.name}
-                        </span>
-                        <span className="text-[10px] text-zinc-500 font-mono block">
-                          {item.sublabel}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFxService.playClick();
-                        setAllowedFolder(item.key, !isEnabled);
-                      }}
-                      className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-mono font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
-                        isEnabled
-                          ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-700/50 hover:bg-emerald-900/60'
-                          : 'bg-zinc-900 text-zinc-500 border border-zinc-800 hover:bg-zinc-800/80 hover:text-zinc-400'
-                      }`}
-                      title={isEnabled ? `Bloquear acceso a ${item.name}` : `Permitir acceso a ${item.name}`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${isEnabled ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]' : 'bg-zinc-600'}`} />
-                      {isEnabled ? 'Permitido' : 'Bloqueado'}
-                    </button>
-                  </div>
-                  <div
-                    className="p-1.5 bg-zinc-900/90 border border-zinc-800/80 rounded font-mono text-[10px] text-zinc-400 truncate"
-                    title={resolvedPath || 'Ruta del sistema no detectada'}
-                  >
-                    {resolvedPath || <span className="text-zinc-600 italic">Detectando ruta del sistema...</span>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Rutas Adicionales Personalizadas */}
-        <div className="flex flex-col gap-2.5 pt-2 border-t border-zinc-800/60">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div>
-              <span className="text-[11px] font-mono text-zinc-300 font-semibold uppercase tracking-wider block">
-                Rutas Adicionales Personalizadas
-              </span>
-              <span className="text-[10px] text-zinc-500">
-                Directorios persistentes autorizados en cualquier unidad de disco.
-              </span>
-            </div>
-            <button
-              type="button"
-              className="flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 hover:border-zinc-600 text-zinc-200 rounded transition-colors cursor-pointer"
-              onClick={handleAddCustomAllowedPath}
-            >
-              <Plus size={13} className="text-emerald-400" />
-              <span>Añadir carpeta personalizada</span>
-            </button>
-          </div>
-
-          {customAllowedPaths && customAllowedPaths.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {customAllowedPaths.map((cPath) => (
-                <div
-                  key={cPath}
-                  className="flex items-center justify-between p-2 rounded bg-zinc-950/70 border border-zinc-800/80 gap-2 hover:border-zinc-700/80 transition-colors"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FolderCheck size={14} className="text-emerald-400 shrink-0" />
-                    <span
-                      className="font-mono text-[10px] text-zinc-300 truncate"
-                      title={cPath}
-                    >
-                      {cPath}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveCustomAllowedPath(cPath)}
-                    className="p-1 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-950/30 transition-colors shrink-0 cursor-pointer"
-                    title={`Eliminar ${cPath}`}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="p-3 text-center border border-dashed border-zinc-800/80 rounded bg-zinc-950/30 text-zinc-500 text-[11px] font-mono">
-              No hay rutas adicionales autorizadas. Haz clic en "Añadir carpeta personalizada" para autorizar carpetas fuera de las ubicaciones estándar.
-            </div>
+          {workspacePath && (
+            <span className="shrink-0 text-[9px] font-mono text-emerald-400/90 bg-emerald-950/50 border border-emerald-900/50 px-2 py-0.5 rounded">
+              ACTIVO
+            </span>
           )}
         </div>
       </div>
 
-      {/* Controles Principales en 3 Columnas Horizontales */}
+      {/* Controles Principales en Columnas Horizontales */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {/* API Key */}
+        {/* API Key Cristi AI */}
         <div className="space-y-1.5 border border-zinc-800 bg-zinc-900/40 p-3.5 rounded-sm">
           <div className="flex items-center justify-between">
             <label className="text-xs font-mono font-medium text-zinc-200 flex items-center gap-1.5">
               <Key size={13} className="text-zinc-400" />
-              Clave API de Gemini
+              API Key (Cristi AI)
             </label>
             <a
               href="https://aistudio.google.com/app/apikey"
@@ -326,7 +120,7 @@ export const GeneralTab: React.FC = () => {
               rel="noreferrer"
               className="text-[11px] font-mono text-zinc-400 hover:text-zinc-200 underline flex items-center gap-1"
             >
-              Obtener clave <ExternalLink size={10} />
+              Obtener <ExternalLink size={10} />
             </a>
           </div>
           <div className="relative">
@@ -334,7 +128,7 @@ export const GeneralTab: React.FC = () => {
               type={showApiKey ? 'text' : 'password'}
               value={apiKey}
               onChange={(e) => setField('apiKey', e.target.value)}
-              placeholder={hasCredential ? 'Credencial guardada. Pega otra para reemplazarla.' : 'Pega aquí tu API Key y guarda...'}
+              placeholder={hasCredential ? 'Credencial guardada.' : 'Pega aquí tu API Key...'}
               className="w-full px-3 py-1.5 text-xs font-mono bg-zinc-950 border border-zinc-700 text-zinc-200 rounded-sm focus:outline-none focus:border-zinc-500"
             />
             <button
