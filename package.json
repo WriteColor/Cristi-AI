@@ -1,0 +1,26 @@
+{
+  "name": "cristi-ai-companion",
+  "version": "2.0.0",
+  "description": "Cristi AI Companion 2.0 — Headless CLI Real-Time Voice, Vision & System Control",
+  "author": "Ariel",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "setup": "powershell -ExecutionPolicy Bypass -File native/build-bridge.ps1",
+    "dev": "tsx src/index.ts",
+    "build": "tsup src/index.ts --format esm --clean"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.0",
+    "dotenv": "^16.4.7",
+    "picocolors": "^1.1.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.1",
+    "@types/ws": "^8.5.14",
+    "tsup": "^8.4.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

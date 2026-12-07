@@ -1,4 +1,4 @@
-# Reglas del Proyecto — Cristi AI
+# Reglas del Proyecto — Cristi AI Companion 2.0
 
 ## Prohibición de Archivos y Comandos de Pruebas Locales
 1. **No guardar archivos de test ni scripts de prueba locales**:
@@ -8,4 +8,4 @@
    - `package.json` únicamente debe contener comandos de instalación/preparación (`setup`, `postinstall`), ejecución en desarrollo (`dev`) y compilación del ejecutable (`build`).
    - Queda terminantemente prohibido añadir scripts como `test`, `test:*`, o comandos auxiliares de prueba.
 3. **Verificación en caliente**:
-   - Cualquier validación de funcionalidad, compatibilidad o integración debe comprobarse directamente a través del flujo de ejecución del entorno (`dev`, `build` o diagnóstico TUI), sin dejar archivos residuales en el repositorio.
+   - Cualquier validación de funcionalidad, compatibilidad o integración debe comprobarse directamente a través del flujo de ejecución del entorno (`dev`, `build` o diagnóstico de terminal), sin dejar archivos residuales en el repositorio.
