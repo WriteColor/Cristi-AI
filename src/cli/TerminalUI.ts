@@ -13,6 +13,8 @@ export interface UIState {
   connected: boolean;
   micMuted: boolean;
   videoActive: boolean;
+  videoSource: 'off' | 'screen' | 'camera';
+  guideActive: boolean;
   modelSpeaking: boolean;
   toolActive: boolean;
   toolName?: string;
@@ -21,6 +23,7 @@ export interface UIState {
   voice: string;
   userName: string;
   defaultShell: string;
+  nsMode?: 'off' | 'balanced' | 'aggressive';
   logViewMode: 'split' | 'logs-full';
 }
 
@@ -61,13 +64,16 @@ export class TerminalUI {
     this.state = {
       connected: false,
       micMuted: false,
-      videoActive: true,
+      videoActive: false,
+      videoSource: 'off',
+      guideActive: false,
       modelSpeaking: false,
       toolActive: false,
       model: 'gemini-2.5-flash-native-audio-preview-12-2025',
       voice: 'Despina',
       userName: 'Ariel',
       defaultShell: 'powershell',
+      nsMode: 'balanced',
       logViewMode: 'split',
       ...initialState,
     };
@@ -457,27 +463,45 @@ export class TerminalUI {
     } else if (this.state.modelSpeaking) {
       toolLine = pc.magenta('💜 Cristi respondiendo por canal de audio en tiempo real...');
     } else {
-      const videoPill = this.state.videoActive
-        ? pc.yellow(`👁️ Video 1 FPS ${this.animTick % 6 < 3 ? '[●]' : '[○]'}`)
-        : pc.dim('👁️ Video pausado');
+      const pulse = this.animTick % 6 < 3 ? '[●]' : '[○]';
+      let videoPill = pc.dim('👁️ Visión Off');
+      if (this.state.videoSource === 'screen') {
+        videoPill = pc.yellow(`🖥️ Pantalla 1FPS ${pulse}`);
+      } else if (this.state.videoSource === 'camera') {
+        videoPill = pc.cyan(`📷 Cámara 1FPS ${pulse}`);
+      }
+
+      const dspLabel =
+        this.state.nsMode === 'off'
+          ? 'Bypass'
+          : this.state.nsMode === 'aggressive'
+            ? 'Aggr'
+            : 'Bal';
       const micPill = this.state.micMuted
         ? pc.red('🔇 Mic Muteado')
-        : pc.green('🎤 Mic Activo');
+        : pc.green(`🎤 Mic Activo (AEC3+RNNoise:${dspLabel})`);
 
-      toolLine = pc.dim('✨ Sistema listo • ') + `${micPill}  ${pc.dim('│')}  ${videoPill}`;
+      const guidePill = this.state.guideActive
+        ? `  ${pc.dim('│')}  ${pc.magenta('✨ Guía Visual Activa')}`
+        : '';
+
+      toolLine = pc.dim('✨ Listo • ') + `${micPill}  ${pc.dim('│')}  ${videoPill}${guidePill}`;
     }
 
     const midLine1 = pc.dim('│ ') + padRight(toolLine, innerWidth) + pc.dim(' │');
 
     // 2. Barra de atajos interactivos
     const kMute = `${pc.cyan('[m]')} ${this.state.micMuted ? pc.red('Unmute') : pc.green('Mute')}`;
-    const kVideo = `${pc.cyan('[v]')} ${this.state.videoActive ? pc.yellow('Video 1FPS') : pc.dim('Video Off')}`;
+    const kDsp = `${pc.cyan('[n]')} DSP`;
+    const kVideo = `${pc.cyan('[v]')} ${this.state.videoSource === 'screen' ? pc.yellow('Pantalla') : pc.dim('Pantalla')}`;
+    const kCam = `${pc.cyan('[w]')} ${this.state.videoSource === 'camera' ? pc.cyan('Cámara') : pc.dim('Cámara')}`;
     const kSnap = `${pc.cyan('[s]')} Snapshot`;
-    const kLogs = `${pc.cyan('[l]')} ${this.state.logViewMode === 'split' ? 'Logs Full' : 'Vista Split'}`;
+    const kGuide = `${pc.cyan('[x]')} Guía`;
+    const kLogs = `${pc.cyan('[l]')} ${this.state.logViewMode === 'split' ? 'Logs Full' : 'Split'}`;
     const kClear = `${pc.cyan('[c]')} Limpiar`;
     const kQuit = `${pc.cyan('[q]')} Salir`;
 
-    const shortcuts = `${kMute}   ${kVideo}   ${kSnap}   ${kLogs}   ${kClear}   ${kQuit}`;
+    const shortcuts = `${kMute}  ${kDsp}  ${kVideo}  ${kCam}  ${kSnap}  ${kGuide}  ${kLogs}  ${kClear}  ${kQuit}`;
     const midLine2 = pc.dim('│ ') + padRight(shortcuts, innerWidth) + pc.dim(' │');
 
     // Borde inferior

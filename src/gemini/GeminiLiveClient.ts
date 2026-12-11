@@ -1,13 +1,26 @@
-import { GoogleGenAI, Modality } from '@google/genai';
+import {
+  EndSensitivity,
+  FunctionResponseScheduling,
+  GoogleGenAI,
+  Modality,
+  StartSensitivity,
+  ThinkingLevel,
+} from '@google/genai';
 import { AppConfig } from '../config/env.js';
-import { SYSTEM_TOOLS } from '../tools/definitions.js';
-import { buildCristiSystemPrompt } from './prompt.js';
-import { SystemCommandExecutor } from '../tools/SystemCommandExecutor.js';
-import { ScreenCapturer } from '../vision/ScreenCapturer.js';
 import { logger } from '../logging/Logger.js';
+import { GuidePayload, NoiseSuppressionMode, VideoSourceMode } from '../native/NativeBridge.js';
+import {
+  buildLiveToolsPayload,
+  CapabilityPackName,
+  getToolPreferredBehavior,
+} from '../tools/definitions.js';
+import { ToolExecutor } from '../tools/ToolExecutor.js';
+import { LiveModelProfile, resolveLiveModelProfile, ThinkingLevelOption } from './models.js';
+import { buildCristiSystemPrompt } from './prompt.js';
+import { ServerMessage } from './types.js';
 
 export interface GeminiLiveCallbacks {
-  onConnected?: () => void;
+  onConnected?: (profile: LiveModelProfile, apiVersion: string) => void;
   onModelAudio?: (chunk: Buffer) => void;
   onUserTranscript?: (text: string) => void;
   onCristiTranscript?: (text: string) => void;
@@ -15,51 +28,122 @@ export interface GeminiLiveCallbacks {
   onTurnComplete?: () => void;
   onToolExecuting?: (toolName: string, args: Record<string, unknown>) => void;
   onToolExecuted?: (toolName: string, success: boolean) => void;
+  onCaptureScreenRequest?: () => Promise<string>;
+  onSetVisionMode?: (mode: VideoSourceMode) => void;
+  onDrawVisualGuide?: (payload: GuidePayload) => void;
+  onClearVisualGuide?: () => void;
+  onConfigureMicDsp?: (opts: {
+    nsMode?: NoiseSuppressionMode;
+    gain?: number;
+    echoGate?: 'adaptive' | 'passthrough' | 'strict';
+  }) => void;
   onError?: (error: Error) => void;
   onClose?: (code: number, reason: string) => void;
 }
 
+function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel {
+  switch (level) {
+    case 'minimal':
+      return ThinkingLevel.MINIMAL;
+    case 'low':
+      return ThinkingLevel.LOW;
+    case 'medium':
+      return ThinkingLevel.MEDIUM;
+    case 'high':
+      return ThinkingLevel.HIGH;
+  }
+}
+
 export class GeminiLiveClient {
-  private ai: GoogleGenAI;
+  private ai!: GoogleGenAI;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private session: any = null;
   private config: AppConfig;
   private callbacks: GeminiLiveCallbacks;
+  private profile: LiveModelProfile;
+  private activeApiVersion: 'v1beta' | 'v1alpha';
+  private fallbackTried = false;
   private isConnectedState = false;
   private shouldReconnect = true;
   private isConnecting = false;
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
+  private maxReconnectAttempts = 6;
+  private resumptionHandle: string | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private keepaliveTimer: NodeJS.Timeout | null = null;
+  private lastClientActivityAt = Date.now();
+  private activePacks = new Set<CapabilityPackName>();
+  private cancelledToolCallIds = new Set<string>();
+  private toolExecutor: ToolExecutor;
 
   constructor(config: AppConfig, callbacks: GeminiLiveCallbacks = {}) {
     this.config = config;
     this.callbacks = callbacks;
+    this.profile = resolveLiveModelProfile(config.model, config.thinkingLevel);
+    this.activeApiVersion =
+      config.apiVersion === 'auto' ? this.profile.preferredApiVersion : config.apiVersion;
 
-    // CRÍTICO: BidiGenerateContent en Google AI Studio requiere explícitamente v1alpha
-    // Sin esta opción, @google/genai utiliza 'v1' por defecto, resultando en HTTP 404
-    this.ai = new GoogleGenAI({
-      apiKey: config.geminiApiKey,
-      httpOptions: { apiVersion: 'v1alpha' }
+    this.initSdkClient(this.activeApiVersion);
+
+    this.toolExecutor = new ToolExecutor(config, {
+      onCaptureScreenRequest: callbacks.onCaptureScreenRequest,
+      onSendVideoFrame: (b64) => this.sendVideoFrame(b64),
+      onSetVisionMode: callbacks.onSetVisionMode,
+      onDrawVisualGuide: callbacks.onDrawVisualGuide,
+      onClearVisualGuide: callbacks.onClearVisualGuide,
+      onConfigureMicDsp: callbacks.onConfigureMicDsp,
+      onLoadCapabilityPack: async (pack) => this.loadCapabilityPack(pack),
+      onUnloadCapabilityPack: async (pack) => this.unloadCapabilityPack(pack),
+      getActivePacks: () => Array.from(this.activePacks),
     });
   }
 
-  public async connect(): Promise<void> {
-    if (this.isConnecting) return;
-    this.isConnecting = true;
-    this.shouldReconnect = true;
+  private initSdkClient(apiVersion: 'v1beta' | 'v1alpha'): void {
+    this.activeApiVersion = apiVersion;
+    this.ai = new GoogleGenAI({
+      apiKey: this.config.geminiApiKey,
+      httpOptions: { apiVersion },
+    });
+  }
 
-    let targetModel = this.config.model;
-    if (targetModel === 'gemini-2.5-flash-native-audio-preview' || targetModel === 'gemini-2.5') {
-      targetModel = 'gemini-2.5-flash-native-audio-preview-12-2025';
+  public getModelProfile(): LiveModelProfile {
+    return this.profile;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private buildLiveConfig(): any {
+    const profile = this.profile;
+
+    if (profile.isTranslateOnly) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const translateCfg: any = {
+        responseModalities: [Modality.AUDIO],
+        translationConfig: {
+          targetLanguageCode: this.config.translateTargetLanguage || 'es',
+          echoTargetLanguage: false,
+        },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+      };
+      if (this.config.voice) {
+        translateCfg.speechConfig = {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.voice } },
+        };
+      }
+      if (profile.supportsSessionResumption) {
+        translateCfg.sessionResumption = this.resumptionHandle
+          ? { handle: this.resumptionHandle }
+          : {};
+      }
+      return translateCfg;
     }
 
-    logger.info('WEBSOCKET', 'Conectando con Gemini Live API...', {
-      model: targetModel,
-      voice: this.config.voice,
-      apiVersion: 'v1alpha'
-    });
-
-    const systemPrompt = buildCristiSystemPrompt(this.config.userName);
+    if (profile.isTranscribeOnly) {
+      return {
+        responseModalities: [Modality.TEXT],
+        inputAudioTranscription: { mode: 'smart' },
+      };
+    }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const liveConfig: any = {
@@ -67,258 +151,494 @@ export class GeminiLiveClient {
       speechConfig: {
         voiceConfig: {
           prebuiltVoiceConfig: {
-            voiceName: this.config.voice
-          }
-        }
+            voiceName: this.config.voice,
+          },
+        },
       },
       systemInstruction: {
-        parts: [{ text: systemPrompt }]
+        parts: [{ text: this.buildEffectiveSystemPrompt() }],
       },
-      tools: [
-        {
-          functionDeclarations: SYSTEM_TOOLS
-        }
-      ],
+      tools: buildLiveToolsPayload(profile, this.activePacks, this.config.googleSearchEnabled),
       inputAudioTranscription: {},
-      outputAudioTranscription: {}
+      outputAudioTranscription: {},
     };
 
-    if (this.config.model.includes('extended-thinking')) {
-      liveConfig.thinkingConfig = { thinkingLevel: 'low' };
+    if (profile.supportsThinkingLevel && profile.defaultThinkingLevel) {
+      liveConfig.thinkingConfig = {
+        thinkingLevel: toSdkThinkingLevel(profile.defaultThinkingLevel),
+      };
+    } else if (profile.supportsThinkingBudget) {
+      const budget =
+        this.config.thinkingBudget !== undefined
+          ? this.config.thinkingBudget
+          : profile.defaultThinkingBudget;
+      if (budget !== undefined) {
+        liveConfig.thinkingConfig = {
+          thinkingBudget: budget,
+        };
+      }
     }
 
+    if (profile.supportsSessionResumption) {
+      liveConfig.sessionResumption = this.resumptionHandle
+        ? { handle: this.resumptionHandle }
+        : {};
+    }
+
+    if (profile.supportsContextCompression) {
+      liveConfig.contextWindowCompression = { slidingWindow: {} };
+    }
+
+    if (profile.supportsRealtimeInputConfig) {
+      liveConfig.realtimeInputConfig = {
+        automaticActivityDetection: {
+          disabled: false,
+          startOfSpeechSensitivity:
+            this.config.vadStartSensitivity === 'low'
+              ? StartSensitivity.START_SENSITIVITY_LOW
+              : StartSensitivity.START_SENSITIVITY_HIGH,
+          endOfSpeechSensitivity:
+            this.config.vadEndSensitivity === 'high'
+              ? EndSensitivity.END_SENSITIVITY_HIGH
+              : EndSensitivity.END_SENSITIVITY_LOW,
+          prefixPaddingMs: this.config.vadPrefixPaddingMs,
+          silenceDurationMs: this.config.vadSilenceDurationMs,
+        },
+      };
+    }
+
+    if (profile.supportsProactiveVideo && this.config.proactiveVideo) {
+      liveConfig.proactivity = { proactiveVideo: true };
+    } else if (profile.supportsProactiveAudioConfig) {
+      liveConfig.proactivity = { proactiveAudio: true };
+    }
+
+    if (profile.supportsAffectiveDialog && this.config.affectiveDialog) {
+      liveConfig.enableAffectiveDialog = true;
+    }
+
+    return liveConfig;
+  }
+
+  private buildEffectiveSystemPrompt(): string {
+    return buildCristiSystemPrompt(this.config.userName);
+  }
+
+  public async connect(): Promise<void> {
+    if (this.isConnecting) return;
+    this.isConnecting = true;
+    this.shouldReconnect = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    const liveConfig = this.buildLiveConfig();
+
+    logger.info('WEBSOCKET', 'Conectando con Gemini Live API...', {
+      model: this.profile.modelId,
+      displayName: this.profile.displayName,
+      voice: this.config.voice,
+      apiVersion: this.activeApiVersion,
+      thinkingLevel: this.profile.defaultThinkingLevel ?? 'default',
+      thinkingBudget:
+        this.profile.supportsThinkingBudget
+          ? (this.config.thinkingBudget ?? this.profile.defaultThinkingBudget ?? 'default')
+          : undefined,
+      resuming: Boolean(this.resumptionHandle),
+    });
+
+    let socketOpened = false;
+
     try {
-      this.session = await this.ai.live.connect({
-        model: targetModel,
+      const session = await this.ai.live.connect({
+        model: this.profile.modelId,
         config: liveConfig,
         callbacks: {
           onopen: () => {
-            this.isConnectedState = true;
-            this.isConnecting = false;
-            this.reconnectAttempts = 0;
-            logger.info('WEBSOCKET', 'Conexión WebSocket establecida y sesión abierta.');
-            this.callbacks.onConnected?.();
+            socketOpened = true;
+            logger.debug('WEBSOCKET', 'Transporte WebSocket abierto; esperando setupComplete...');
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          onmessage: async (msg: any) => {
-            this.handleServerMessage(msg);
+          onmessage: (msg: any) => {
+            this.handleServerMessage(msg as ServerMessage);
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onerror: (err: any) => {
-            this.isConnecting = false;
-            const parsedError = err instanceof Error
-              ? err
-              : new Error(typeof err === 'object' && err !== null ? (err.message || JSON.stringify(err)) : String(err));
-
-            logger.error('WEBSOCKET', 'Error reportado por el WebSocket de Gemini Live', parsedError);
+            const parsedError =
+              err instanceof Error
+                ? err
+                : new Error(
+                    typeof err === 'object' && err !== null
+                      ? err.message || JSON.stringify(err)
+                      : String(err)
+                  );
+            logger.error('WEBSOCKET', 'Error reportado por WebSocket Gemini Live', parsedError);
             this.callbacks.onError?.(parsedError);
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onclose: (e: any) => {
+            this.stopKeepaliveTimer();
+            const wasConnected = this.isConnectedState;
             this.isConnectedState = false;
             this.isConnecting = false;
+            this.session = null;
+
             const code = e?.code || 1000;
             const reason = e?.reason || 'Cierre de sesión';
-
-            logger.warn('WEBSOCKET', `Sesión WebSocket cerrada (código: ${code})`, { code, reason });
+            logger.warn('WEBSOCKET', `Sesión WebSocket cerrada (código: ${code})`, {
+              code,
+              reason,
+              wasConnected,
+            });
             this.callbacks.onClose?.(code, reason);
+
+            // Auto-fallback v1beta -> v1alpha if closed during initial setup on 'auto'
+            if (
+              !wasConnected &&
+              this.config.apiVersion === 'auto' &&
+              this.activeApiVersion === 'v1beta' &&
+              !this.fallbackTried &&
+              (code === 1007 || code === 1008 || code === 1002 || code === 1011)
+            ) {
+              this.fallbackTried = true;
+              logger.warn(
+                'WEBSOCKET',
+                `Modelo ${this.profile.modelId} rechazó handshake en v1beta (${code}); reintentando con v1alpha...`
+              );
+              this.initSdkClient('v1alpha');
+              this.scheduleReconnect(250);
+              return;
+            }
 
             if (this.shouldReconnect && this.reconnectAttempts < this.maxReconnectAttempts) {
               this.reconnectAttempts++;
-              const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 10000);
-              logger.info('WEBSOCKET', `Reintentando reconexión en ${delay}ms (Intento ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`);
-              setTimeout(() => {
-                if (this.shouldReconnect && !this.isConnectedState) {
-                  this.connect().catch((reconnErr) => {
-                    logger.error('WEBSOCKET', 'Fallo en reintento de conexión', reconnErr);
-                  });
-                }
-              }, delay);
+              const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 10000);
+              logger.info(
+                'WEBSOCKET',
+                `Reintentando reconexión en ${delay}ms (Intento ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`
+              );
+              this.scheduleReconnect(delay);
             }
-          }
-        }
+          },
+        },
       });
+
+      this.session = session;
+      this.isConnectedState = true;
+      this.isConnecting = false;
+      this.reconnectAttempts = 0;
+      this.lastClientActivityAt = Date.now();
+      this.startKeepaliveTimer();
+
+      logger.info('WEBSOCKET', 'Sesión Gemini Live lista (setupComplete confirmado).', {
+        model: this.profile.modelId,
+        apiVersion: this.activeApiVersion,
+        socketOpened,
+      });
+      this.callbacks.onConnected?.(this.profile, this.activeApiVersion);
     } catch (err) {
       this.isConnecting = false;
       this.isConnectedState = false;
+      this.session = null;
       const parsedError = err instanceof Error ? err : new Error(String(err));
+
+      if (
+        this.config.apiVersion === 'auto' &&
+        this.activeApiVersion === 'v1beta' &&
+        !this.fallbackTried
+      ) {
+        this.fallbackTried = true;
+        logger.warn(
+          'WEBSOCKET',
+          `Fallo al conectar ${this.profile.modelId} en v1beta (${parsedError.message}); reintentando en v1alpha...`
+        );
+        this.initSdkClient('v1alpha');
+        return this.connect();
+      }
+
       logger.error('WEBSOCKET', 'Fallo inicial al abrir sesión Live', parsedError);
       throw parsedError;
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private handleServerMessage(msg: any): void {
-    if (msg.serverContent) {
-      const content = msg.serverContent;
+  private scheduleReconnect(delayMs: number): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+    }
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.shouldReconnect && !this.isConnectedState && !this.isConnecting) {
+        this.connect().catch((reconnErr) => {
+          logger.error('WEBSOCKET', 'Fallo en reintento de conexión', reconnErr);
+        });
+      }
+    }, delayMs);
+  }
 
+  private startKeepaliveTimer(): void {
+    this.stopKeepaliveTimer();
+    // Gemini Live drops idle sessions at 120s without client messages; send silent 20ms frame at 75s if idle
+    this.keepaliveTimer = setInterval(() => {
+      if (!this.isConnectedState || !this.session) return;
+      if (Date.now() - this.lastClientActivityAt >= 75_000) {
+        const silent20ms = Buffer.alloc(640); // 16kHz 16-bit mono 20ms silence
+        this.sendAudioChunk(silent20ms);
+        logger.debug('WEBSOCKET', 'Keepalive silencioso (20ms PCM) enviado para evitar timeout 120s.');
+      }
+    }, 25_000);
+  }
+
+  private stopKeepaliveTimer(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
+
+  private handleServerMessage(msg: ServerMessage): void {
+    const resumption = msg.sessionResumptionUpdate || msg.session_resumption_update;
+    if (resumption) {
+      const handle = resumption.newHandle || resumption.new_handle || resumption.handle;
+      if (handle) {
+        this.resumptionHandle = handle;
+      }
+    }
+
+    const goAway = msg.goAway || msg.go_away;
+    if (goAway) {
+      const left = goAway.timeLeft || goAway.time_left || 'pronto';
+      logger.warn('WEBSOCKET', `GoAway recibido del servidor (cierre en ${left}); preparando reconexión fluida.`);
+      if (this.resumptionHandle && !this.isConnecting) {
+        // Reconnect cleanly after brief pause if session resumption is ready
+        setTimeout(() => {
+          if (this.shouldReconnect && this.isConnectedState) {
+            this.session?.close();
+          }
+        }, 500);
+      }
+    }
+
+    const content = msg.serverContent || msg.server_content;
+    if (content) {
       if (content.interrupted) {
         logger.info('WEBSOCKET', 'Señal de interrupción recibida del servidor (interrupted: true)');
         this.callbacks.onInterrupted?.();
       }
 
-      if (content.inputTranscription?.text) {
-        logger.debug('AUDIO', `Transcripción de entrada: "${content.inputTranscription.text}"`);
-        this.callbacks.onUserTranscript?.(content.inputTranscription.text);
+      const inTrans =
+        content.inputTranscription ||
+        content.input_transcription ||
+        content.interimInputTranscription ||
+        content.interim_input_transcription;
+      if (inTrans?.text) {
+        this.callbacks.onUserTranscript?.(inTrans.text);
       }
 
-      if (content.outputTranscription?.text) {
-        logger.debug('AUDIO', `Transcripción de salida: "${content.outputTranscription.text}"`);
-        this.callbacks.onCristiTranscript?.(content.outputTranscription.text);
+      const outTrans = content.outputTranscription || content.output_transcription;
+      if (outTrans?.text) {
+        this.callbacks.onCristiTranscript?.(outTrans.text);
       }
 
-      if (content.modelTurn?.parts) {
-        for (const part of content.modelTurn.parts) {
-          if (part.inlineData?.data) {
-            const pcmBuffer = Buffer.from(part.inlineData.data, 'base64');
+      const modelTurn = content.modelTurn || content.model_turn;
+      if (modelTurn?.parts) {
+        for (const part of modelTurn.parts) {
+          const inline = part.inlineData || part.inline_data;
+          if (inline?.data) {
+            const pcmBuffer = Buffer.from(inline.data, 'base64');
             this.callbacks.onModelAudio?.(pcmBuffer);
           }
         }
       }
 
-      if (content.turnComplete) {
+      const turnComplete = content.turnComplete ?? content.turn_complete;
+      const interactionStatus = content.interactionStatus ?? content.interaction_status;
+
+      if (this.profile.usesInteractionStatus) {
+        if (interactionStatus === 'IDLE') {
+          logger.debug('WEBSOCKET', 'Turno completado (interactionStatus: IDLE)');
+          this.callbacks.onTurnComplete?.();
+        } else if (turnComplete && interactionStatus !== 'IN_PROGRESS') {
+          this.callbacks.onTurnComplete?.();
+        }
+      } else if (turnComplete) {
         logger.debug('WEBSOCKET', 'Turno del modelo completado (turnComplete: true)');
         this.callbacks.onTurnComplete?.();
       }
     }
 
-    if (msg.toolCall?.functionCalls) {
-      for (const call of msg.toolCall.functionCalls) {
-        this.executeToolCall(call.name, call.id, call.args || {});
+    const toolCall = msg.toolCall || msg.tool_call;
+    const calls = toolCall?.functionCalls || toolCall?.function_calls;
+    if (calls && calls.length > 0) {
+      for (const call of calls) {
+        const callArgs = call.args || call.arguments || {};
+        void this.executeToolCall(call.name, call.id, callArgs);
       }
+    }
+
+    const cancellation = msg.toolCallCancellation || msg.tool_call_cancellation;
+    if (cancellation?.ids && cancellation.ids.length > 0) {
+      for (const id of cancellation.ids) {
+        this.cancelledToolCallIds.add(id);
+      }
+      logger.warn('TOOL', 'Llamada(s) a herramienta canceladas por interrupción', {
+        ids: cancellation.ids,
+      });
     }
   }
 
-  private async executeToolCall(name: string, id: string, args: Record<string, unknown>): Promise<void> {
+  private async executeToolCall(
+    name: string,
+    id: string,
+    args: Record<string, unknown>
+  ): Promise<void> {
     logger.info('TOOL', `Invocación de herramienta: ${name}`, { id, args });
     this.callbacks.onToolExecuting?.(name, args);
 
-    if (name === 'execute_system_command') {
-      const command = (args.command as string) || '';
-      const shell = (args.shell as 'powershell' | 'cmd' | 'bash') || this.config.defaultShell;
+    const startTime = Date.now();
+    const outcome = await this.toolExecutor.execute(name, args);
+    const durationMs = Date.now() - startTime;
 
-      const startTime = Date.now();
-      const result = await SystemCommandExecutor.execute(command, shell);
-      const durationMs = Date.now() - startTime;
+    logger.info('TOOL', `Herramienta ${name} finalizada en ${durationMs}ms`, {
+      success: outcome.success,
+    });
+    this.callbacks.onToolExecuted?.(name, outcome.success);
 
-      logger.info('TOOL', `Herramienta execute_system_command finalizada en ${durationMs}ms`, {
-        success: result.success,
-        exitCode: result.exitCode,
-        stdoutLen: result.stdout.length,
-        stderrLen: result.stderr.length
-      });
+    if (this.cancelledToolCallIds.has(id)) {
+      this.cancelledToolCallIds.delete(id);
+      logger.info('TOOL', `Respuesta de ${name} descartada porque fue cancelada (${id}).`);
+      return;
+    }
 
-      this.callbacks.onToolExecuted?.(name, result.success);
+    if (!this.session || !this.isConnectedState) {
+      return;
+    }
 
-      if (this.session) {
-        this.session.sendToolResponse({
-          functionResponses: [
-            {
-              id,
-              name,
-              response: {
-                output: {
-                  success: result.success,
-                  exitCode: result.exitCode,
-                  stdout: result.stdout,
-                  stderr: result.stderr
-                }
-              }
-            }
-          ]
-        });
-      }
-    } else if (name === 'capture_screen') {
-      try {
-        const startTime = Date.now();
-        // Captura fresca e inmediata del fotograma en este milisegundo exacto
-        const frameBase64 = await ScreenCapturer.captureScreenBase64();
-        const durationMs = Date.now() - startTime;
+    const responsePayload: Record<string, unknown> = {
+      output: outcome.output,
+    };
 
-        logger.info('VISION', `Captura bajo demanda completada en ${durationMs}ms`, {
-          frameLength: frameBase64.length
-        });
-
-        // Enviar el fotograma fresco de inmediato por el canal de video
-        this.sendVideoFrame(frameBase64);
-        this.callbacks.onToolExecuted?.(name, true);
-
-        if (this.session) {
-          this.session.sendToolResponse({
-            functionResponses: [
-              {
-                id,
-                name,
-                response: {
-                  output: {
-                    success: true,
-                    status: 'Fotograma de alta resolución capturado en este milisegundo y transmitido a tu visión.'
-                  }
-                }
-              }
-            ]
-          });
-        }
-      } catch (err) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        logger.error('VISION', 'Fallo al capturar pantalla bajo demanda', err instanceof Error ? err : { error: errorMsg });
-        this.callbacks.onToolExecuted?.(name, false);
-
-        if (this.session) {
-          this.session.sendToolResponse({
-            functionResponses: [
-              {
-                id,
-                name,
-                response: {
-                  output: {
-                    success: false,
-                    error: errorMsg
-                  }
-                }
-              }
-            ]
-          });
-        }
+    if (this.profile.supportsToolScheduling) {
+      const effectiveNonBlocking =
+        this.profile.requiresNonBlockingTools ||
+        getToolPreferredBehavior(name) === 'NON_BLOCKING';
+      if (effectiveNonBlocking) {
+        responsePayload.scheduling = FunctionResponseScheduling.WHEN_IDLE;
       }
     }
+
+    try {
+      this.session.sendToolResponse({
+        functionResponses: [
+          {
+            id,
+            name,
+            response: responsePayload,
+          },
+        ],
+      });
+      this.lastClientActivityAt = Date.now();
+    } catch (err) {
+      logger.error(
+        'TOOL',
+        `Error enviando respuesta de herramienta ${name}`,
+        err instanceof Error ? err : { error: String(err) }
+      );
+    }
+  }
+
+  private async loadCapabilityPack(
+    pack: CapabilityPackName
+  ): Promise<{ hotReloaded: boolean; activePacks: string[] }> {
+    this.activePacks.add(pack);
+    let hotReloaded = false;
+
+    if (this.profile.supportsContextUpdate && this.session && this.isConnectedState) {
+      try {
+        const updatedTools = buildLiveToolsPayload(
+          this.profile,
+          this.activePacks,
+          this.config.googleSearchEnabled
+        );
+        this.session.sendContextUpdate({ tools: { tools: updatedTools } });
+        hotReloaded = true;
+        logger.info('TOOL', `Paquete '${pack}' inyectado en caliente vía sendContextUpdate.`);
+      } catch (err) {
+        logger.warn('TOOL', `No se pudo hot-recargar '${pack}' vía sendContextUpdate`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return { hotReloaded, activePacks: Array.from(this.activePacks) };
+  }
+
+  private async unloadCapabilityPack(
+    pack: CapabilityPackName
+  ): Promise<{ hotReloaded: boolean; activePacks: string[] }> {
+    this.activePacks.delete(pack);
+    let hotReloaded = false;
+
+    if (this.profile.supportsContextUpdate && this.session && this.isConnectedState) {
+      try {
+        const updatedTools = buildLiveToolsPayload(
+          this.profile,
+          this.activePacks,
+          this.config.googleSearchEnabled
+        );
+        this.session.sendContextUpdate({ tools: { tools: updatedTools } });
+        hotReloaded = true;
+        logger.info('TOOL', `Paquete '${pack}' descargado en caliente vía sendContextUpdate.`);
+      } catch {
+        // ignore
+      }
+    }
+
+    return { hotReloaded, activePacks: Array.from(this.activePacks) };
   }
 
   public sendAudioChunk(pcm16Chunk: Buffer): void {
     if (!this.isConnectedState || !this.session) return;
+    this.lastClientActivityAt = Date.now();
 
     this.session.sendRealtimeInput({
       audio: {
         data: pcm16Chunk.toString('base64'),
-        mimeType: 'audio/pcm;rate=16000'
-      }
+        mimeType: 'audio/pcm;rate=16000',
+      },
     });
   }
 
   public sendAudioStreamEnd(): void {
     if (!this.isConnectedState || !this.session) return;
+    this.lastClientActivityAt = Date.now();
 
     try {
-      this.session.sendRealtimeInput({
-        audioStreamEnd: true
-      });
-      logger.info('AUDIO', 'Fin de turno enviado a Gemini Live (audioStreamEnd: true).');
+      this.session.sendRealtimeInput({ audioStreamEnd: true });
+      logger.info('AUDIO', 'Fin de flujo enviado a Gemini Live (audioStreamEnd: true).');
     } catch (err) {
-      logger.warn('AUDIO', 'Error al enviar audioStreamEnd a Gemini Live', {
-        error: err instanceof Error ? err.message : String(err)
+      logger.warn('AUDIO', 'Error al enviar audioStreamEnd', {
+        error: err instanceof Error ? err.message : String(err),
       });
     }
   }
 
   public sendVideoFrame(jpegBase64: string): void {
     if (!this.isConnectedState || !this.session) return;
+    this.lastClientActivityAt = Date.now();
 
     this.session.sendRealtimeInput({
       video: {
         data: jpegBase64,
-        mimeType: 'image/jpeg'
-      }
+        mimeType: 'image/jpeg',
+      },
     });
+  }
+
+  public sendTextMessage(text: string): void {
+    if (!this.isConnectedState || !this.session || this.profile.isTranslateOnly) return;
+    this.lastClientActivityAt = Date.now();
+    this.session.sendRealtimeInput({ text });
   }
 
   public isConnected(): boolean {
@@ -327,12 +647,17 @@ export class GeminiLiveClient {
 
   public disconnect(): void {
     this.shouldReconnect = false;
+    this.stopKeepaliveTimer();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.session) {
       try {
         logger.info('WEBSOCKET', 'Cerrando sesión de Gemini Live...');
         this.session.close();
       } catch {
-        // Ignorar
+        // ignore
       }
       this.session = null;
       this.isConnectedState = false;

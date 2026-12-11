@@ -4,7 +4,10 @@ import { logger } from '../logging/Logger.js';
 export interface HotkeyActions {
   onToggleMute: () => void;
   onToggleVideo: () => void;
+  onToggleCamera?: () => void;
+  onToggleNoiseSuppression?: () => void;
   onSnapshot: () => void;
+  onClearGuide?: () => void;
   onToggleLogView?: () => void;
   onClearDialogue?: () => void;
   onQuit: () => void;
@@ -53,10 +56,24 @@ export class HotkeyManager {
         return;
       }
 
-      // 'v' -> Toggle Video Streaming
+      // 'v' -> Toggle Screen Video Streaming
       if (key.name === 'v') {
-        logger.hotkey('Pulsada tecla toggle video (v)');
+        logger.hotkey('Pulsada tecla toggle pantalla (v)');
         this.actions.onToggleVideo();
+        return;
+      }
+
+      // 'w' -> Toggle Webcam Streaming
+      if (key.name === 'w') {
+        logger.hotkey('Pulsada tecla toggle cámara (w)');
+        this.actions.onToggleCamera?.();
+        return;
+      }
+
+      // 'n' -> Cycle Noise Suppression DSP mode (balanced -> aggressive -> off)
+      if (key.name === 'n') {
+        logger.hotkey('Pulsada tecla modo cancelación de ruido (n)');
+        this.actions.onToggleNoiseSuppression?.();
         return;
       }
 
@@ -64,6 +81,13 @@ export class HotkeyManager {
       if (key.name === 's') {
         logger.hotkey('Pulsada tecla snapshot de pantalla (s)');
         this.actions.onSnapshot();
+        return;
+      }
+
+      // 'x' -> Clear Visual Guide Overlay
+      if (key.name === 'x') {
+        logger.hotkey('Pulsada tecla limpiar guía visual (x)');
+        this.actions.onClearGuide?.();
         return;
       }
 

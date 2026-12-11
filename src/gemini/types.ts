@@ -1,37 +1,3 @@
-export interface LiveSetupConfig {
-  setup: {
-    model: string;
-    generationConfig?: {
-      responseModalities?: ('AUDIO' | 'TEXT')[];
-      speechConfig?: {
-        voiceConfig?: {
-          prebuiltVoiceConfig?: {
-            voiceName: string;
-          };
-        };
-      };
-      temperature?: number;
-      candidateCount?: number;
-    };
-    systemInstruction?: {
-      parts: Array<{ text: string }>;
-    };
-    tools?: Array<{
-      functionDeclarations?: FunctionDeclaration[];
-    }>;
-    inputAudioTranscription?: {
-      mode?: 'smart' | 'verbatim';
-    };
-    outputAudioTranscription?: {
-      mode?: 'smart' | 'verbatim';
-    };
-    enableAffectiveDialog?: boolean;
-    contextWindowCompression?: {
-      slidingWindow?: Record<string, unknown>;
-    };
-  };
-}
-
 export interface FunctionDeclaration {
   name: string;
   description: string;
@@ -39,81 +5,73 @@ export interface FunctionDeclaration {
   behavior?: 'BLOCKING' | 'NON_BLOCKING';
 }
 
-export interface LiveRealtimeInput {
-  realtimeInput: {
-    mediaChunks?: Array<{
-      mimeType: string;
-      data: string; // base64
-    }>;
-    audio?: {
-      mimeType: string;
-      data: string;
-    };
-    video?: {
-      mimeType: string;
-      data: string;
-    };
-    text?: string;
-    audioStreamEnd?: boolean;
-  };
-}
+export type ToolBehaviorPreference = 'BLOCKING' | 'NON_BLOCKING';
 
-export interface LiveToolResponse {
-  toolResponse: {
-    functionResponses: Array<{
-      id: string;
-      name: string;
-      response: {
-        output?: Record<string, unknown>;
-        error?: string;
-      };
-    }>;
-  };
+export interface ToolDefinitionSpec {
+  declaration: Omit<FunctionDeclaration, 'behavior'>;
+  preferredBehavior: ToolBehaviorPreference;
+  pack: string;
 }
 
 export interface ServerContent {
   modelTurn?: {
     parts?: Array<{
       text?: string;
+      thought?: boolean;
       inlineData?: {
-        mimeType: string;
-        data: string; // base64
+        mimeType?: string;
+        data?: string;
       };
       inline_data?: {
         mime_type?: string;
         mimeType?: string;
-        data: string;
+        data?: string;
       };
     }>;
   };
   model_turn?: {
     parts?: Array<{
       text?: string;
+      thought?: boolean;
       inlineData?: {
-        mimeType: string;
-        data: string;
+        mimeType?: string;
+        data?: string;
       };
       inline_data?: {
         mime_type?: string;
         mimeType?: string;
-        data: string;
+        data?: string;
       };
     }>;
   };
   turnComplete?: boolean;
   turn_complete?: boolean;
+  generationComplete?: boolean;
+  generation_complete?: boolean;
   interrupted?: boolean;
+  interactionStatus?: 'IN_PROGRESS' | 'IDLE';
+  interaction_status?: 'IN_PROGRESS' | 'IDLE';
   inputTranscription?: {
-    text: string;
+    text?: string;
+    finished?: boolean;
   };
   input_transcription?: {
-    text: string;
+    text?: string;
+    finished?: boolean;
+  };
+  interimInputTranscription?: {
+    text?: string;
+  };
+  interim_input_transcription?: {
+    text?: string;
   };
   outputTranscription?: {
-    text: string;
+    text?: string;
+    finished?: boolean;
   };
   output_transcription?: {
-    text: string;
+    text?: string;
+    finished?: boolean;
   };
 }
 
@@ -140,26 +98,33 @@ export interface ServerMessage {
   toolCall?: ServerToolCall;
   tool_call?: ServerToolCall;
   toolCallCancellation?: {
-    ids: string[];
+    ids?: string[];
   };
-  interactionStatus?: 'IN_PROGRESS' | 'IDLE';
-  interaction_status?: 'IN_PROGRESS' | 'IDLE';
+  tool_call_cancellation?: {
+    ids?: string[];
+  };
   sessionResumptionUpdate?: {
     newHandle?: string;
+    new_handle?: string;
     handle?: string;
     resumable?: boolean;
   };
   session_resumption_update?: {
-    new_handle?: string;
     newHandle?: string;
+    new_handle?: string;
     handle?: string;
     resumable?: boolean;
   };
   goAway?: {
     timeLeft?: string;
+    time_left?: string;
   };
   go_away?: {
-    time_left?: string;
     timeLeft?: string;
+    time_left?: string;
+  };
+  usageMetadata?: {
+    totalTokenCount?: number;
+    cachedContentTokenCount?: number;
   };
 }

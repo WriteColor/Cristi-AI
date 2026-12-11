@@ -6,7 +6,7 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "setup": "powershell -ExecutionPolicy Bypass -File native/build-bridge.ps1",
+    "setup": "cargo build --release --manifest-path native-rust/Cargo.toml",
     "dev": "tsx src/index.ts",
     "build": "tsup src/index.ts --format esm --clean"
   },
