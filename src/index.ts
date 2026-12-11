@@ -222,7 +222,7 @@ async function main(): Promise<void> {
   });
 
   let isShuttingDown = false;
-  function shutdown(): void {
+  function shutdown(exitCode = 0, message?: string): void {
     if (isShuttingDown) return;
     isShuttingDown = true;
     logger.system('Iniciando procedimiento de apagado limpio...');
@@ -230,15 +230,16 @@ async function main(): Promise<void> {
     nativeBridge.stop();
     geminiClient.disconnect();
     ui.close();
+    if (message) console.error(message);
     logger.system('Sesión terminada. Cerrando streams de log.');
     logger.close();
     setTimeout(() => {
-      process.exit(0);
+      process.exit(exitCode);
     }, 200);
   }
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => shutdown());
+  process.on('SIGTERM', () => shutdown());
 
   try {
     logger.info('AUDIO', 'Iniciando demonio nativo Rust (WASAPI + AGC + AEC3 + RNNoise)...');
@@ -253,7 +254,10 @@ async function main(): Promise<void> {
       'Fallo crítico durante el arranque de Cristi AI',
       err instanceof Error ? err : new Error(String(err))
     );
-    shutdown();
+    shutdown(
+      1,
+      `\n\x1b[31m❌ Cristi AI no pudo iniciar:\x1b[0m ${err instanceof Error ? err.message : String(err)}\n   Revisa el log en ${config.logDir}/ para ver el detalle.\n`
+    );
   }
 }
 
