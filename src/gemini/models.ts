@@ -22,8 +22,6 @@ export interface LiveModelProfile {
   supportsToolScheduling: boolean;
   /** Whether `serverContent.interactionStatus` (`IN_PROGRESS` / `IDLE`) is used */
   usesInteractionStatus: boolean;
-  /** Whether `{ googleSearch: {} }` is supported */
-  supportsGoogleSearch: boolean;
   /** Whether `session.sendContextUpdate()` mid-session tool/instruction updates work */
   supportsContextUpdate: boolean;
   /** Whether `proactivity.proactiveVideo` is supported */
@@ -95,7 +93,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: false,
       supportsToolScheduling: false,
       usesInteractionStatus: false,
-      supportsGoogleSearch: false,
       supportsContextUpdate: false,
       supportsProactiveVideo: false,
       supportsProactiveAudioConfig: false,
@@ -121,7 +118,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: false,
       supportsToolScheduling: false,
       usesInteractionStatus: false,
-      supportsGoogleSearch: false,
       supportsContextUpdate: false,
       supportsProactiveVideo: false,
       supportsProactiveAudioConfig: false,
@@ -151,7 +147,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: true,
       supportsToolScheduling: !deepReasoning,
       usesInteractionStatus: deepReasoning,
-      supportsGoogleSearch: true,
       supportsContextUpdate: true,
       supportsProactiveVideo: true,
       supportsProactiveAudioConfig: false,
@@ -183,7 +178,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: true,
       supportsToolScheduling: false,
       usesInteractionStatus: true,
-      supportsGoogleSearch: true,
       supportsContextUpdate: false,
       supportsProactiveVideo: false,
       supportsProactiveAudioConfig: false,
@@ -209,7 +203,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: true,
       supportsToolScheduling: true,
       usesInteractionStatus: false,
-      supportsGoogleSearch: true,
       supportsContextUpdate: false,
       supportsProactiveVideo: false,
       supportsProactiveAudioConfig: false,
@@ -237,7 +230,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: false,
       supportsToolScheduling: false,
       usesInteractionStatus: false,
-      supportsGoogleSearch: true,
       supportsContextUpdate: false,
       supportsProactiveVideo: false,
       supportsProactiveAudioConfig: false,
@@ -264,7 +256,6 @@ export function resolveLiveModelProfile(
       supportsToolBehavior: true,
       supportsToolScheduling: true,
       usesInteractionStatus: false,
-      supportsGoogleSearch: true,
       supportsContextUpdate: false,
       supportsProactiveVideo: false,
       supportsProactiveAudioConfig: true,
@@ -289,7 +280,6 @@ export function resolveLiveModelProfile(
     supportsToolBehavior: false,
     supportsToolScheduling: false,
     usesInteractionStatus: false,
-    supportsGoogleSearch: true,
     supportsContextUpdate: false,
     supportsProactiveVideo: false,
     supportsProactiveAudioConfig: false,

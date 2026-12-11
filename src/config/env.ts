@@ -22,7 +22,6 @@ export interface AppConfig {
   apiVersion: ApiVersionPref;
   thinkingLevel?: ThinkingLevelOption;
   thinkingBudget?: number;
-  googleSearchEnabled: boolean;
   proactiveVideo: boolean;
   affectiveDialog: boolean;
   translateTargetLanguage?: string;
@@ -82,7 +81,6 @@ export function loadConfig(): AppConfig {
     : undefined;
   const thinkingBudget = rawBudget !== undefined && Number.isFinite(rawBudget) ? rawBudget : undefined;
 
-  const googleSearchEnabled = parseBool(process.env.CRISTI_GOOGLE_SEARCH, true);
   const proactiveVideo = parseBool(process.env.CRISTI_PROACTIVE_VIDEO, false);
   const affectiveDialog = parseBool(process.env.CRISTI_AFFECTIVE_DIALOG, false);
   const translateTargetLanguage = process.env.CRISTI_TRANSLATE_TARGET || undefined;
@@ -120,7 +118,6 @@ export function loadConfig(): AppConfig {
     apiVersion,
     thinkingLevel,
     thinkingBudget,
-    googleSearchEnabled,
     proactiveVideo,
     affectiveDialog,
     translateTargetLanguage,

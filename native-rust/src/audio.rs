@@ -220,9 +220,15 @@ fn render_session(
 
     let mut audio_client = device.get_iaudioclient()?;
 
-    // Gemini Live output format: 24kHz, 16-bit, Mono PCM
-    let desired_format = WaveFormat::new(16, 16, SampleType::Int, 24000, 1, None);
-    let blockalign = desired_format.get_blockalign() as usize;
+    // Gemini Live output format: 24kHz, 16-bit, Mono PCM.
+    // Se abre el stream de render como ESTÉREO (FL|FR) y se duplica cada muestra mono en ambos
+    // canales. Declarar 1 canal con `channel_mask: None` produce la máscara 0b1 (= SPEAKER_FRONT_LEFT),
+    // lo que hacía que Windows enviara la voz solo al altavoz izquierdo.
+    const SPEAKER_FRONT_LEFT_RIGHT: u32 = 0x3;
+    let desired_format =
+        WaveFormat::new(16, 16, SampleType::Int, 24000, 2, Some(SPEAKER_FRONT_LEFT_RIGHT));
+    let blockalign = desired_format.get_blockalign() as usize; // 4 bytes por frame estéreo
+    let mono_block = 2usize; // 2 bytes por muestra mono entrante de Gemini
     let (_def_time, min_time) = audio_client.get_device_period()?;
 
     let mode = StreamMode::EventsShared {
@@ -239,7 +245,7 @@ fn render_session(
     let mut ref_accum_48k: Vec<f32> = Vec::with_capacity(960);
 
     audio_client.start_stream()?;
-    eprintln!("[cristi-native][audio] WASAPI Render ready (24kHz 16-bit mono).");
+    eprintln!("[cristi-native][audio] WASAPI Render ready (24kHz 16-bit, mono duplicado a estéreo L/R).");
 
     while running.load(Ordering::Relaxed) {
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -276,11 +282,12 @@ fn render_session(
 
         let avail_frames = audio_client.get_available_space_in_frames()? as usize;
         if avail_frames > 0 {
-            let needed_bytes = avail_frames * blockalign;
+            // Bytes mono necesarios para llenar `avail_frames` frames estéreo.
+            let needed_bytes = avail_frames * mono_block;
             let mut out_bytes = vec![0u8; needed_bytes];
 
             let available_bytes = sample_queue.len().min(needed_bytes);
-            let aligned_avail = (available_bytes / blockalign) * blockalign;
+            let aligned_avail = (available_bytes / mono_block) * mono_block;
 
             for byte in out_bytes.iter_mut().take(aligned_avail) {
                 *byte = sample_queue.pop_front().unwrap_or(0);
@@ -292,7 +299,13 @@ fn render_session(
                 writer.send_status("AUDIO_DRAINED");
             }
 
-            let mut tmp_deque = VecDeque::from(out_bytes.clone());
+            // Duplicar cada muestra mono (i16) en L y R.
+            let mut stereo_bytes: Vec<u8> = Vec::with_capacity(avail_frames * blockalign);
+            for sample in out_bytes.chunks_exact(mono_block) {
+                stereo_bytes.extend_from_slice(sample); // L
+                stereo_bytes.extend_from_slice(sample); // R
+            }
+            let mut tmp_deque = VecDeque::from(stereo_bytes);
             render_client.write_to_device_from_deque(avail_frames, &mut tmp_deque, None)?;
 
             if aligned_avail > 0 || is_playing.load(Ordering::Relaxed) {

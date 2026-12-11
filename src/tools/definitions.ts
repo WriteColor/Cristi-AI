@@ -438,8 +438,7 @@ export function buildFunctionDeclarations(
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function buildLiveToolsPayload(
   profile: LiveModelProfile,
-  activePacks: ReadonlySet<CapabilityPackName>,
-  googleSearchEnabled: boolean
+  activePacks: ReadonlySet<CapabilityPackName>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): any[] {
   if (profile.isTranslateOnly || profile.isTranscribeOnly) {
@@ -448,9 +447,6 @@ export function buildLiveToolsPayload(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const tools: any[] = [];
-  if (googleSearchEnabled && profile.supportsGoogleSearch) {
-    tools.push({ googleSearch: {} });
-  }
   tools.push({
     functionDeclarations: buildFunctionDeclarations(profile, activePacks),
   });

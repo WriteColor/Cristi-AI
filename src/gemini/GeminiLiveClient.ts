@@ -63,7 +63,6 @@ export class GeminiLiveClient {
   private profile: LiveModelProfile;
   private activeApiVersion: 'v1beta' | 'v1alpha';
   private fallbackTried = false;
-  private searchDisabledByQuota = false;
   private isConnectedState = false;
   private shouldReconnect = true;
   private isConnecting = false;
@@ -159,11 +158,7 @@ export class GeminiLiveClient {
       systemInstruction: {
         parts: [{ text: this.buildEffectiveSystemPrompt() }],
       },
-      tools: buildLiveToolsPayload(
-        profile,
-        this.activePacks,
-        this.config.googleSearchEnabled && !this.searchDisabledByQuota
-      ),
+      tools: buildLiveToolsPayload(profile, this.activePacks),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
     };
@@ -348,23 +343,6 @@ export class GeminiLiveClient {
       this.isConnectedState = false;
       this.session = null;
       const parsedError = err instanceof Error ? err : new Error(String(err));
-
-      // La fundamentación con Google Search no tiene cuota en el nivel gratuito para
-      // modelos Gemini 3+: Google responde 1011 "quota exceeded" ya en el setup.
-      // Reintentamos una vez sin esa herramienta en vez de tumbar toda la app.
-      if (
-        /quota/i.test(parsedError.message) &&
-        this.config.googleSearchEnabled &&
-        this.profile.supportsGoogleSearch &&
-        !this.searchDisabledByQuota
-      ) {
-        this.searchDisabledByQuota = true;
-        logger.warn(
-          'WEBSOCKET',
-          'Cuota rechazada en el setup; reintentando sin Google Search (puede no tener cuota en tu plan).'
-        );
-        return this.connect();
-      }
 
       if (
         this.config.apiVersion === 'auto' &&
@@ -578,11 +556,7 @@ export class GeminiLiveClient {
 
     if (this.profile.supportsContextUpdate && this.session && this.isConnectedState) {
       try {
-        const updatedTools = buildLiveToolsPayload(
-          this.profile,
-          this.activePacks,
-          this.config.googleSearchEnabled
-        );
+        const updatedTools = buildLiveToolsPayload(this.profile, this.activePacks);
         this.session.sendContextUpdate({ tools: { tools: updatedTools } });
         hotReloaded = true;
         logger.info('TOOL', `Paquete '${pack}' inyectado en caliente vía sendContextUpdate.`);
@@ -604,11 +578,7 @@ export class GeminiLiveClient {
 
     if (this.profile.supportsContextUpdate && this.session && this.isConnectedState) {
       try {
-        const updatedTools = buildLiveToolsPayload(
-          this.profile,
-          this.activePacks,
-          this.config.googleSearchEnabled
-        );
+        const updatedTools = buildLiveToolsPayload(this.profile, this.activePacks);
         this.session.sendContextUpdate({ tools: { tools: updatedTools } });
         hotReloaded = true;
         logger.info('TOOL', `Paquete '${pack}' descargado en caliente vía sendContextUpdate.`);
