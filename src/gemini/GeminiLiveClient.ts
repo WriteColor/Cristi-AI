@@ -42,6 +42,11 @@ export interface GeminiLiveCallbacks {
   onClose?: (code: number, reason: string) => void;
 }
 
+export interface PrebuiltVoiceInfo {
+  name: string;
+  labels?: Record<string, string>;
+}
+
 function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel {
   switch (level) {
     case 'minimal':
@@ -113,6 +118,39 @@ export class GeminiLiveClient {
 
   public getModelProfile(): LiveModelProfile {
     return this.profile;
+  }
+
+  /** Consulta y filtra el catálogo extendido (+2,000 voces preestablecidas) en v1beta. */
+  public async listPrebuiltVoices(
+    options: { warmFemaleOnly?: boolean } = {}
+  ): Promise<PrebuiltVoiceInfo[]> {
+    const client = new GoogleGenAI({
+      apiKey: this.config.geminiApiKey,
+      httpOptions: { apiVersion: 'v1beta' },
+    });
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pager: any = await (client as any).voices.list({
+      config: { type: ['prebuilt'] },
+    });
+
+    const results: PrebuiltVoiceInfo[] = [];
+    for await (const voice of pager) {
+      if (options.warmFemaleOnly) {
+        const serialized = JSON.stringify(voice).toLowerCase();
+        const isFemale = serialized.includes('female') || serialized.includes('feminine');
+        const isWarmStyle = ['warm', 'soft', 'gentle', 'affectionate', 'intimate', 'calm'].some(
+          (tag) => serialized.includes(tag)
+        );
+        if (!isFemale || !isWarmStyle) continue;
+      }
+      results.push({
+        name: voice.name,
+        labels: voice.labels,
+      });
+    }
+
+    return results;
   }
 
   /** Pistas de idioma y vocabulario para el reconocimiento de la voz del usuario. */
@@ -289,10 +327,10 @@ export class GeminiLiveClient {
               err instanceof Error
                 ? err
                 : new Error(
-                    typeof err === 'object' && err !== null
-                      ? err.message || JSON.stringify(err)
-                      : String(err)
-                  );
+                  typeof err === 'object' && err !== null
+                    ? err.message || JSON.stringify(err)
+                    : String(err)
+                );
             logger.error('WEBSOCKET', 'Error reportado por WebSocket Gemini Live', parsedError);
             this.callbacks.onError?.(parsedError);
           },

@@ -132,7 +132,7 @@ export function resolveLiveModelProfile(
 
   // 3. Gemini 4 Live (Unified fast default + background reasoning)
   if (lower.startsWith('gemini-4-live')) {
-    const effectiveLevel: ThinkingLevelOption = requestedThinkingLevel ?? 'medium';
+    const effectiveLevel: ThinkingLevelOption = requestedThinkingLevel ?? 'low';
     const deepReasoning = effectiveLevel !== 'minimal';
 
     return {
