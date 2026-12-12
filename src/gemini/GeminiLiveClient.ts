@@ -45,8 +45,13 @@ export interface GeminiLiveCallbacks {
 }
 
 export interface PrebuiltVoiceInfo {
-  name: string;
-  labels?: Record<string, string>;
+  id?: string;
+  key?: string;
+  displayName?: string;
+  gender?: string;
+  accent?: string;
+  languageCode?: string;
+  description?: string;
 }
 
 function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel {
@@ -125,35 +130,51 @@ export class GeminiLiveClient {
     return this.profile;
   }
 
-  /** Consulta y filtra el catálogo extendido (+2,000 voces preestablecidas) en v1beta. */
+  /**
+   * Consulta el catálogo extendido de voces preestablecidas (GET /v1beta/voices, +2,000 voces).
+   * El SDK devuelve una página por llamada ({ voices, next_page_token }); aquí se recorren todas.
+   * Los filtros viajan planos en la petición, sin `config`.
+   */
   public async listPrebuiltVoices(
-    options: { warmFemaleOnly?: boolean } = {}
+    options: { warmFemaleOnly?: boolean; languageCode?: string } = {}
   ): Promise<PrebuiltVoiceInfo[]> {
     const client = new GoogleGenAI({
       apiKey: this.config.geminiApiKey,
       httpOptions: { apiVersion: 'v1beta' },
     });
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const pager: any = await (client as any).voices.list({
-      config: { type: ['prebuilt'] },
-    });
-
     const results: PrebuiltVoiceInfo[] = [];
-    for await (const voice of pager) {
-      if (options.warmFemaleOnly) {
-        const serialized = JSON.stringify(voice).toLowerCase();
-        const isFemale = serialized.includes('female') || serialized.includes('feminine');
-        const isWarmStyle = ['warm', 'soft', 'gentle', 'affectionate', 'intimate', 'calm'].some(
-          (tag) => serialized.includes(tag)
-        );
-        if (!isFemale || !isWarmStyle) continue;
-      }
-      results.push({
-        name: voice.name,
-        labels: voice.labels,
+    let pageToken: string | undefined;
+    do {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const page: any = await (client as any).voices.list({
+        type: ['prebuilt'],
+        page_size: 200,
+        ...(options.languageCode ? { language_code: [options.languageCode] } : {}),
+        ...(pageToken ? { page_token: pageToken } : {}),
       });
-    }
+
+      for (const voice of page?.voices ?? []) {
+        if (options.warmFemaleOnly) {
+          const serialized = JSON.stringify(voice).toLowerCase();
+          const isFemale = /\bfemale\b|\bfeminine\b/.test(serialized);
+          const isWarmStyle = ['warm', 'soft', 'gentle', 'affectionate', 'intimate', 'calm'].some(
+            (tag) => serialized.includes(tag)
+          );
+          if (!isFemale || !isWarmStyle) continue;
+        }
+        results.push({
+          id: voice.id,
+          key: voice.key,
+          displayName: voice.display_name,
+          gender: voice.gender,
+          accent: voice.accent,
+          languageCode: voice.language_code,
+          description: voice.description,
+        });
+      }
+      pageToken = page?.next_page_token || undefined;
+    } while (pageToken);
 
     return results;
   }

@@ -5,3 +5,4 @@ native/bin/
 native-rust/target/
 logs/
 *.log
+*.patch

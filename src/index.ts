@@ -8,24 +8,41 @@ import { RecognitionStats } from './audio/RecognitionStats.js';
 import { GeminiLiveClient } from './gemini/GeminiLiveClient.js';
 import { logger } from './logging/Logger.js';
 
-/** `pnpm dev -- --list-voices [--warm]`: imprime el catálogo de voces preestablecidas y termina. */
-async function listVoicesAndExit(warmOnly: boolean): Promise<void> {
+/** `pnpm dev --list-voices [--warm] [--lang=es-US]`: imprime el catálogo de voces preestablecidas y termina. */
+async function listVoicesAndExit(): Promise<void> {
   const config = loadConfig();
   if (!config.geminiApiKey) {
     console.error('Falta GEMINI_API_KEY en el entorno o en .env.');
     process.exit(1);
   }
-  const voices = await new GeminiLiveClient(config).listPrebuiltVoices({ warmFemaleOnly: warmOnly });
-  for (const v of voices) {
-    console.log(`${v.name}${v.labels ? '  ' + JSON.stringify(v.labels) : ''}`);
+  const langArg = process.argv.find((a) => a.startsWith('--lang='));
+  const warm = process.argv.includes('--warm');
+  try {
+    const voices = await new GeminiLiveClient(config).listPrebuiltVoices({
+      warmFemaleOnly: warm,
+      languageCode: langArg?.slice('--lang='.length),
+    });
+    for (const v of voices) {
+      // El nombre visible se repite ("Tutor 1" en varios idiomas); el id es el identificador único.
+      const id = v.id ?? v.key ?? v.displayName ?? '?';
+      const meta = [v.displayName && v.displayName !== id ? v.displayName : '', v.gender, v.accent, v.languageCode]
+        .filter(Boolean)
+        .join(' | ');
+      console.log(`${id}  [${meta}]${v.description ? `  ${v.description}` : ''}`);
+    }
+    console.error(
+      `\n${voices.length} voces${warm ? ' (femeninas y cálidas/suaves)' : ''}. Usa CRISTI_VOICE=<id> en .env.`
+    );
+    process.exit(0);
+  } catch (err) {
+    console.error('No se pudo listar las voces:', err instanceof Error ? err.message : err);
+    process.exit(1);
   }
-  console.error(`\n${voices.length} voces${warmOnly ? ' (femeninas y cálidas/suaves)' : ''}. Usa CRISTI_VOICE=<nombre> en .env.`);
-  process.exit(0);
 }
 
 async function main(): Promise<void> {
   if (process.argv.includes('--list-voices')) {
-    await listVoicesAndExit(process.argv.includes('--warm'));
+    await listVoicesAndExit();
     return;
   }
   const config = loadConfig();
