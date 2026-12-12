@@ -73,13 +73,13 @@ const PROFILE_GEMINI_4: AudioProfile = {
 const PROFILE_GEMINI_2_5_NATIVE: AudioProfile = {
   id: 'gemini-2.5-flash-native-audio',
   label: 'Gemini 2.5 Flash Native Audio',
-  vad: { start: 'low', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 800 },
-  nsMode: 'balanced',
+  vad: { start: 'high', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 800 },
+  nsMode: 'off',
   echoGate: 'adaptive',
-  gate: { ...BASE_GATE },
-  transcriptionHints: false,
+  gate: { ...BASE_GATE, preRollMs: 300 },
+  transcriptionHints: true,
   notes:
-    'En los logs 6 de 20 transcripciones fueron vacías o en alfabetos que no hablas (coreano, tailandés) y el resto frases de ~1 palabra: inicio de voz menos sensible para que el ruido no abra turnos falsos.',
+    'Log 12-12 (6 h): el micrófono llega bajo (pico ~1000-2000/32768) y el 98% de la telemetría estuvo con ruido local en off (elegido por el usuario con la tecla n). Inicio de voz high como ya usaba; 300 ms de relleno previo. Transcribe en trozos de sub-palabra, por eso las métricas se agrupan en frases. Pistas es-US + en-US porque el usuario habla ambos idiomas.',
 };
 
 const PROFILE_GEMINI_3_1: AudioProfile = {
@@ -129,7 +129,8 @@ export interface EffectiveAudioSettings {
   overrides: string[];
 }
 
-const DEFAULT_INPUT_LANGUAGES = ['es-US'];
+/** El usuario alterna español e inglés: forzar solo es-US empeoraba la transcripción de sus frases en inglés. */
+const DEFAULT_INPUT_LANGUAGES = ['es-US', 'en-US'];
 
 export function resolveEffectiveAudio(config: AppConfig): EffectiveAudioSettings {
   const profile = resolveAudioProfile(config.model);

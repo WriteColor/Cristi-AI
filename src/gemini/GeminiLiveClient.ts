@@ -40,6 +40,8 @@ export interface GeminiLiveCallbacks {
   }) => void;
   onError?: (error: Error) => void;
   onClose?: (code: number, reason: string) => void;
+  /** Cierre distinto de 1000/1001 con la sesión en marcha o durante el arranque. */
+  onAbnormalClose?: (code: number, reason: string, total: number) => void;
 }
 
 export interface PrebuiltVoiceInfo {
@@ -72,6 +74,9 @@ export class GeminiLiveClient {
   private audio: EffectiveAudioSettings;
   private hintsDisabled = false;
   private lastCloseReason = '';
+  private lastCloseCode: number | null = null;
+  private abnormalCloses = 0;
+  private hasConnectedOnce = false;
   private isConnectedState = false;
   private shouldReconnect = true;
   private isConnecting = false;
@@ -167,6 +172,77 @@ export class GeminiLiveClient {
   }
 
   private static readonly HINT_REJECTION = /language.?codes|custom.?vocabulary|input.?audio.?transcription/i;
+
+  /** Códigos con los que el servidor rechaza la sesión (en los logs: 1007 tras reanudar con handle). */
+  private static readonly SERVER_REJECT_CODES = new Set([1002, 1007, 1008, 1011]);
+
+  /** Todo cierre que no sea normal (1000) ni de navegación/apagado (1001). */
+  public static isAbnormalClose(code: number): boolean {
+    return code !== 1000 && code !== 1001;
+  }
+
+  public getAbnormalCloseCount(): number {
+    return this.abnormalCloses;
+  }
+
+  private hintsInUse(): boolean {
+    return this.audio.inputLanguageCodes.length > 0 || this.audio.customVocabulary.length > 0;
+  }
+
+  /**
+   * Escalera de recuperación ante un rechazo del servidor durante el arranque de una sesión.
+   * Cada llamada aplica UN paso, del menos al más costoso, y devuelve su descripción (o null si no
+   * queda ninguno): 1) sesión nueva sin handle, 2) sin pistas de idioma/vocabulario, 3) v1alpha.
+   */
+  private recoverFromHandshakeFailure(code: number | null, detail: string): string | null {
+    if (/quota/i.test(detail)) return null;
+
+    const hintRejected = GeminiLiveClient.HINT_REJECTION.test(detail);
+    const serverRejected = code !== null && GeminiLiveClient.SERVER_REJECT_CODES.has(code);
+    const canDisableHints = this.hintsInUse() && !this.hintsDisabled;
+
+    if (hintRejected && canDisableHints) {
+      this.hintsDisabled = true;
+      return 'sin pistas de idioma/vocabulario (el modelo las rechazó)';
+    }
+    if (serverRejected && this.resumptionHandle) {
+      this.resumptionHandle = null;
+      return 'sesión nueva sin handle de reanudación';
+    }
+    if (serverRejected && canDisableHints) {
+      this.hintsDisabled = true;
+      return 'sin pistas de idioma/vocabulario';
+    }
+    if (
+      (serverRejected || code === null) &&
+      this.config.apiVersion === 'auto' &&
+      this.activeApiVersion === 'v1beta' &&
+      !this.fallbackTried
+    ) {
+      this.fallbackTried = true;
+      this.initSdkClient('v1alpha');
+      return 'API v1alpha';
+    }
+    return null;
+  }
+
+  private scheduleBackoffReconnect(): void {
+    if (!this.shouldReconnect) return;
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      logger.error(
+        'WEBSOCKET',
+        `Se agotaron los ${this.maxReconnectAttempts} reintentos de reconexión; sin sesión Live.`
+      );
+      return;
+    }
+    this.reconnectAttempts++;
+    const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 10000);
+    logger.info(
+      'WEBSOCKET',
+      `Reintentando reconexión en ${delay}ms (Intento ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`
+    );
+    this.scheduleReconnect(delay);
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private buildLiveConfig(): any {
@@ -307,6 +383,8 @@ export class GeminiLiveClient {
     });
 
     let socketOpened = false;
+    let established = false;
+    this.lastCloseCode = null;
 
     try {
       const session = await this.ai.live.connect({
@@ -337,54 +415,47 @@ export class GeminiLiveClient {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onclose: (e: any) => {
             this.stopKeepaliveTimer();
-            const wasConnected = this.isConnectedState;
+            const wasConnected = established;
             this.isConnectedState = false;
-            this.isConnecting = false;
             this.session = null;
 
             const code = e?.code || 1000;
             const reason = e?.reason || 'Cierre de sesión';
             this.lastCloseReason = String(reason);
+            this.lastCloseCode = code;
             logger.warn('WEBSOCKET', `Sesión WebSocket cerrada (código: ${code})`, {
               code,
               reason,
               wasConnected,
             });
+
+            if (this.shouldReconnect && GeminiLiveClient.isAbnormalClose(code)) {
+              this.abnormalCloses++;
+              // Tras un rechazo del servidor el handle queda sospechoso: en los logs el 76% de las
+              // reconexiones con handle tras un 1007 volvían a fallar. Se parte de sesión nueva
+              // (Cristi pierde el contexto de esa conversación).
+              if (GeminiLiveClient.SERVER_REJECT_CODES.has(code) && this.resumptionHandle) {
+                this.resumptionHandle = null;
+                logger.warn(
+                  'WEBSOCKET',
+                  `Cierre anómalo (${code}): se descarta el handle de reanudación; la próxima conexión será una sesión nueva.`
+                );
+              }
+              this.callbacks.onAbnormalClose?.(code, String(reason), this.abnormalCloses);
+            }
             this.callbacks.onClose?.(code, reason);
 
-            // Auto-fallback v1beta -> v1alpha if closed during initial setup on 'auto'
-            if (
-              !wasConnected &&
-              this.config.apiVersion === 'auto' &&
-              this.activeApiVersion === 'v1beta' &&
-              !this.fallbackTried &&
-              !/quota/i.test(String(reason)) &&
-              !GeminiLiveClient.HINT_REJECTION.test(String(reason)) &&
-              (code === 1007 || code === 1008 || code === 1002 || code === 1011)
-            ) {
-              this.fallbackTried = true;
-              logger.warn(
-                'WEBSOCKET',
-                `Modelo ${this.profile.modelId} rechazó handshake en v1beta (${code}); reintentando con v1alpha...`
-              );
-              this.initSdkClient('v1alpha');
-              this.scheduleReconnect(250);
-              return;
-            }
-
-            if (this.shouldReconnect && this.reconnectAttempts < this.maxReconnectAttempts) {
-              this.reconnectAttempts++;
-              const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 10000);
-              logger.info(
-                'WEBSOCKET',
-                `Reintentando reconexión en ${delay}ms (Intento ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`
-              );
-              this.scheduleReconnect(delay);
-            }
+            // Un cierre antes del setupComplete hace fallar connect(): su catch decide el
+            // reintento (escalera de recuperación). Aquí solo se reintenta una sesión ya establecida.
+            if (!wasConnected) return;
+            this.isConnecting = false;
+            this.scheduleBackoffReconnect();
           },
         },
       });
 
+      established = true;
+      this.hasConnectedOnce = true;
       this.session = session;
       this.isConnectedState = true;
       this.isConnecting = false;
@@ -404,33 +475,25 @@ export class GeminiLiveClient {
       this.session = null;
       const parsedError = err instanceof Error ? err : new Error(String(err));
 
-      const hintsInUse =
-        this.audio.inputLanguageCodes.length > 0 || this.audio.customVocabulary.length > 0;
-      if (
-        hintsInUse &&
-        !this.hintsDisabled &&
-        GeminiLiveClient.HINT_REJECTION.test(`${parsedError.message} ${this.lastCloseReason}`)
-      ) {
-        this.hintsDisabled = true;
+      const step = this.shouldReconnect
+        ? this.recoverFromHandshakeFailure(
+            this.lastCloseCode,
+            `${parsedError.message} ${this.lastCloseReason}`
+          )
+        : null;
+      if (step) {
         logger.warn(
           'WEBSOCKET',
-          `${this.profile.modelId} rechazó las pistas de idioma/vocabulario de la transcripción; reintentando sin ellas. Para silenciar este aviso usa CRISTI_INPUT_LANGUAGES=auto.`
+          `${this.profile.modelId} rechazó el arranque (${this.lastCloseCode ?? parsedError.message}); reintentando con: ${step}.`
         );
-        return this.connect();
+        this.scheduleReconnect(250);
+        return;
       }
 
-      if (
-        this.config.apiVersion === 'auto' &&
-        this.activeApiVersion === 'v1beta' &&
-        !this.fallbackTried
-      ) {
-        this.fallbackTried = true;
-        logger.warn(
-          'WEBSOCKET',
-          `Fallo al conectar ${this.profile.modelId} en v1beta (${parsedError.message}); reintentando en v1alpha...`
-        );
-        this.initSdkClient('v1alpha');
-        return this.connect();
+      if (this.hasConnectedOnce && this.shouldReconnect) {
+        logger.warn('WEBSOCKET', `Reconexión fallida: ${parsedError.message}`);
+        this.scheduleBackoffReconnect();
+        return;
       }
 
       logger.error('WEBSOCKET', 'Fallo inicial al abrir sesión Live', parsedError);

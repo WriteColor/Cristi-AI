@@ -8,7 +8,26 @@ import { RecognitionStats } from './audio/RecognitionStats.js';
 import { GeminiLiveClient } from './gemini/GeminiLiveClient.js';
 import { logger } from './logging/Logger.js';
 
+/** `pnpm dev -- --list-voices [--warm]`: imprime el catálogo de voces preestablecidas y termina. */
+async function listVoicesAndExit(warmOnly: boolean): Promise<void> {
+  const config = loadConfig();
+  if (!config.geminiApiKey) {
+    console.error('Falta GEMINI_API_KEY en el entorno o en .env.');
+    process.exit(1);
+  }
+  const voices = await new GeminiLiveClient(config).listPrebuiltVoices({ warmFemaleOnly: warmOnly });
+  for (const v of voices) {
+    console.log(`${v.name}${v.labels ? '  ' + JSON.stringify(v.labels) : ''}`);
+  }
+  console.error(`\n${voices.length} voces${warmOnly ? ' (femeninas y cálidas/suaves)' : ''}. Usa CRISTI_VOICE=<nombre> en .env.`);
+  process.exit(0);
+}
+
 async function main(): Promise<void> {
+  if (process.argv.includes('--list-voices')) {
+    await listVoicesAndExit(process.argv.includes('--warm'));
+    return;
+  }
   const config = loadConfig();
   const audio = resolveEffectiveAudio(config);
 
@@ -177,6 +196,9 @@ async function main(): Promise<void> {
     },
     onError: (err: Error) => {
       logger.error('WEBSOCKET', 'Error en cliente Live', err);
+    },
+    onAbnormalClose: (code: number) => {
+      recognition.recordAbnormalClose(code);
     },
     onClose: (code: number, reason: string) => {
       ui.updateState({ connected: false, modelSpeaking: false });

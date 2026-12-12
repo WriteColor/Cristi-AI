@@ -8,7 +8,12 @@ const FOREIGN_SCRIPT =
 export interface RecognitionSummary {
   model: string;
   minutes: number;
+  /** Frases (los trozos de transcripción cercanos en el tiempo se agrupan en una) */
   userTranscripts: number;
+  /** Trozos de transcripción crudos recibidos del servidor */
+  rawChunks: number;
+  /** Cierres de WebSocket distintos de 1000/1001 */
+  abnormalCloses: number;
   /** Transcripciones vacías o de menos de 2 letras (típico de ruido que abrió un turno) */
   emptyOrNoise: number;
   /** Transcripciones en alfabetos que no hablas */
@@ -28,6 +33,14 @@ export interface RecognitionSummary {
  * (por ejemplo, cambiando CRISTI_MODEL o CRISTI_NS_MODE entre sesiones).
  */
 export class RecognitionStats {
+  /** Trozos separados por menos de esto pertenecen a la misma frase (2.5 emite sub-palabras: "fu", "king"). */
+  private static readonly PHRASE_GAP_MS = 1500;
+
+  private phraseBuffer = '';
+  private lastChunkAt = 0;
+  private rawChunks = 0;
+  private abnormalCloses = 0;
+  private abnormalByCode = new Map<number, number>();
   private startedAt = Date.now();
   private userTranscripts = 0;
   private emptyOrNoise = 0;
@@ -43,17 +56,40 @@ export class RecognitionStats {
   ) {}
 
   public recordUserTranscript(text: string): void {
+    const now = Date.now();
+    this.rawChunks++;
+    if (this.phraseBuffer && now - this.lastChunkAt > RecognitionStats.PHRASE_GAP_MS) {
+      this.flushPhrase();
+    }
+    const needsSpace =
+      this.phraseBuffer !== '' && /[.?!]$/.test(this.phraseBuffer) && !/^\s/.test(text);
+    this.phraseBuffer += (needsSpace ? ' ' : '') + text;
+    this.lastChunkAt = now;
+  }
+
+  /** Cierra la frase en curso y la clasifica. */
+  private flushPhrase(): void {
+    const phrase = this.phraseBuffer;
+    this.phraseBuffer = '';
+    if (phrase === '') return;
+
     this.userTranscripts++;
-    const letters = text.replace(/[^\p{L}\p{N}]/gu, '');
+    const clean = phrase.replace(/<\s*noise\s*>/gi, ' ');
+    const letters = clean.replace(/[^\p{L}\p{N}]/gu, '');
     if (letters.length < 2) {
       this.emptyOrNoise++;
       return;
     }
-    if (FOREIGN_SCRIPT.test(text)) {
+    if (FOREIGN_SCRIPT.test(clean)) {
       this.foreignScript++;
       return;
     }
-    this.totalWords += text.trim().split(/\s+/).length;
+    this.totalWords += clean.trim().split(/\s+/).length;
+  }
+
+  public recordAbnormalClose(code: number): void {
+    this.abnormalCloses++;
+    this.abnormalByCode.set(code, (this.abnormalByCode.get(code) ?? 0) + 1);
   }
 
   public recordInterruption(): void {
@@ -61,6 +97,7 @@ export class RecognitionStats {
   }
 
   public getSummary(): RecognitionSummary {
+    this.flushPhrase();
     const gate = this.getGateStats();
     const good = this.userTranscripts - this.emptyOrNoise - this.foreignScript;
     const garbage = this.emptyOrNoise + this.foreignScript;
@@ -69,6 +106,8 @@ export class RecognitionStats {
       model: this.modelId,
       minutes: Math.round(((Date.now() - this.startedAt) / 60000) * 10) / 10,
       userTranscripts: this.userTranscripts,
+      rawChunks: this.rawChunks,
+      abnormalCloses: this.abnormalCloses,
       emptyOrNoise: this.emptyOrNoise,
       foreignScript: this.foreignScript,
       garbageRatePct:
@@ -82,18 +121,19 @@ export class RecognitionStats {
 
   public logSummary(reason: string): void {
     const summary = this.getSummary();
-    if (summary.userTranscripts === 0 && summary.serverInterruptions === 0) return;
+    if (summary.userTranscripts === 0 && summary.serverInterruptions === 0 && summary.abnormalCloses === 0) return;
     this.lastLoggedTranscripts = this.userTranscripts;
     logger.info(
       'AUDIO',
-      `Resumen de reconocimiento (${reason}): ${summary.userTranscripts} frases, ${summary.garbageRatePct}% ruido/idioma ajeno, ${summary.avgWordsPerTranscript} palabras/frase, ${summary.serverInterruptions} interrupciones`,
-      { ...summary }
+      `Resumen de reconocimiento (${reason}): ${summary.userTranscripts} frases, ${summary.garbageRatePct}% ruido/idioma ajeno, ${summary.avgWordsPerTranscript} palabras/frase, ${summary.serverInterruptions} interrupciones, ${summary.abnormalCloses} cierres anómalos`,
+      { ...summary, abnormalByCode: Object.fromEntries(this.abnormalByCode) }
     );
   }
 
   public startPeriodic(intervalMs: number = 5 * 60_000): void {
     this.stop();
     this.timer = setInterval(() => {
+      this.flushPhrase();
       if (this.userTranscripts !== this.lastLoggedTranscripts) {
         this.logSummary('periódico');
       }
