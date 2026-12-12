@@ -52,6 +52,7 @@ export class NativeBridge {
   private onMicAudioCallback: MicAudioCallback | null = null;
   private onVideoFrameCallback: VideoFrameCallback | null = null;
   private onStatusCallback: StatusCallback | null = null;
+  private onRenderDeviceCallback: ((deviceName: string) => void) | null = null;
   private onDrainedCallback: (() => void) | null = null;
   private onOverlayClearedCallback: (() => void) | null = null;
   private pendingScreenResolvers: Array<{ resolve: (b64: string) => void; reject: (err: Error) => void }> = [];
@@ -66,6 +67,10 @@ export class NativeBridge {
 
   public setOnVideoFrame(callback: VideoFrameCallback): void {
     this.onVideoFrameCallback = callback;
+  }
+
+  public setOnRenderDevice(callback: (deviceName: string) => void): void {
+    this.onRenderDeviceCallback = callback;
   }
 
   public setOnStatus(callback: StatusCallback): void {
@@ -103,6 +108,10 @@ export class NativeBridge {
           const trimmed = line.trim();
           if (trimmed) {
             logger.info('SYSTEM', trimmed);
+            const device = /Render device:\s*(.+)$/.exec(trimmed);
+            if (device) {
+              this.onRenderDeviceCallback?.(device[1].trim());
+            }
           }
         }
       });

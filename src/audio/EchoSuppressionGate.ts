@@ -4,8 +4,40 @@ import { logger } from '../logging/Logger.js';
 export interface EchoSuppressionOptions {
   bargeInThresholdRms?: number;
   mode?: EchoGateMode;
+  /** ms que la compuerta sigue abierta tras el último fragmento con voz (evita trocear palabras) */
+  hangoverMs?: number;
+  /** ms de audio retenido antes de abrir la compuerta, que se envía al abrirla (evita perder el inicio) */
+  preRollMs?: number;
 }
 
+export interface EchoGateStats {
+  /** Fragmentos enviados tal cual */
+  passed: number;
+  /** Fragmentos sustituidos por silencio mientras el modelo hablaba */
+  silenced: number;
+  /** Veces que la voz del usuario abrió la compuerta mientras el modelo hablaba */
+  bargeIns: number;
+}
+
+/** 16 kHz · 16 bit · mono = 32 bytes por milisegundo */
+const BYTES_PER_MS = 32;
+
+/**
+ * Compuerta anti-eco con "barge-in".
+ *
+ * Mientras el modelo habla, el micrófono solo se envía si supera un umbral de RMS. A diferencia de la
+ * versión anterior, que descartaba fragmentos sueltos de 40 ms (dejando la voz del usuario hecha trizas
+ * porque la voz oscila por debajo y por encima del umbral sílaba a sílaba):
+ *
+ *  - Nunca se descarta audio: lo que se bloquea se sustituye por silencio digital, así el servidor recibe
+ *    un flujo continuo y su VAD no ve saltos.
+ *  - Hangover: al detectar voz, la compuerta sigue abierta `hangoverMs`, de modo que las sílabas suaves
+ *    entre sílabas fuertes pasan completas.
+ *  - Pre-roll: el audio bloqueado justo antes de abrir se reenvía al abrir, para conservar el inicio de la
+ *    frase (la primera sílaba suele ser la más suave).
+ *
+ * En modo `passthrough` (p. ej. con auriculares, sin camino acústico de eco) todo pasa siempre.
+ */
 export class EchoSuppressionGate {
   private isModelSpeaking = false;
   private playbackEndTime = 0;
@@ -13,27 +45,43 @@ export class EchoSuppressionGate {
   private mode: EchoGateMode;
   private ambientFloorRms = 120;
 
+  private readonly hangoverMs: number;
+  private readonly preRollMs: number;
+  private openUntil = 0;
+  private preRoll: Buffer[] = [];
+  private preRollBufferedMs = 0;
+  private stats: EchoGateStats = { passed: 0, silenced: 0, bargeIns: 0 };
+
   constructor(options: EchoSuppressionOptions = {}) {
     const envBargeIn = process.env.BARGE_IN_THRESHOLD_RMS
       ? parseInt(process.env.BARGE_IN_THRESHOLD_RMS, 10)
       : NaN;
     this.bargeInThresholdRms =
-      options.bargeInThresholdRms || (!isNaN(envBargeIn) ? envBargeIn : 600);
+      (!isNaN(envBargeIn) ? envBargeIn : options.bargeInThresholdRms) || 600;
     this.mode = options.mode || 'adaptive';
+    this.hangoverMs = options.hangoverMs ?? 400;
+    this.preRollMs = options.preRollMs ?? 200;
 
     logger.debug('AUDIO', 'Compuerta anti-eco (barge-in) inicializada', {
       mode: this.mode,
       bargeInThresholdRms: this.bargeInThresholdRms,
+      hangoverMs: this.hangoverMs,
+      preRollMs: this.preRollMs,
     });
   }
 
   public setMode(mode: EchoGateMode): void {
     this.mode = mode;
+    this.resetGate();
     logger.info('AUDIO', `Modo de compuerta anti-eco actualizado a: ${mode}`);
   }
 
   public getMode(): EchoGateMode {
     return this.mode;
+  }
+
+  public getStats(): EchoGateStats {
+    return { ...this.stats };
   }
 
   public onModelAudioReceived(chunkLengthBytes: number): void {
@@ -51,21 +99,28 @@ export class EchoSuppressionGate {
   public onAudioDrained(): void {
     this.isModelSpeaking = false;
     this.playbackEndTime = 0;
+    this.resetGate();
   }
 
   public onModelTurnComplete(): void {
     this.isModelSpeaking = false;
     this.playbackEndTime = 0;
+    this.resetGate();
   }
 
   public onInterrupted(): void {
     this.isModelSpeaking = false;
     this.playbackEndTime = 0;
+    this.resetGate();
     logger.info('AUDIO', 'Interrupción (barge-in) confirmada: compuerta liberada.');
   }
 
-  public shouldPassMicChunk(pcm16Chunk: Buffer): boolean {
-    const now = Date.now();
+  /**
+   * Procesa un fragmento de micrófono (PCM16 16 kHz mono) y devuelve lo que hay que enviar a Gemini,
+   * en orden: puede ser el fragmento tal cual, silencio de la misma duración, o el pre-roll acumulado
+   * seguido del fragmento actual cuando la voz del usuario abre la compuerta.
+   */
+  public process(pcm16Chunk: Buffer, now: number = Date.now()): Buffer[] {
     const rms = this.calculateRms(pcm16Chunk);
 
     if (now >= this.playbackEndTime) {
@@ -74,33 +129,52 @@ export class EchoSuppressionGate {
     }
 
     if (!this.isModelSpeaking) {
-      // Learn ambient room noise floor when model is silent
+      // Aprende el ruido ambiente de la sala mientras el modelo calla
       if (rms < this.ambientFloorRms * 1.8) {
         this.ambientFloorRms = 0.92 * this.ambientFloorRms + 0.08 * Math.max(40, rms);
       }
-      return true;
+      this.resetGate();
+      this.stats.passed++;
+      return [pcm16Chunk];
     }
 
     if (this.mode === 'passthrough') {
-      return true;
+      this.stats.passed++;
+      return [pcm16Chunk];
     }
 
-    const dynamicThreshold =
-      this.mode === 'strict'
-        ? Math.max(this.bargeInThresholdRms, 1300)
-        : Math.max(this.bargeInThresholdRms, this.ambientFloorRms * 2.4);
+    const threshold = this.getThreshold();
 
-    if (rms > dynamicThreshold) {
-      logger.info(
-        'AUDIO',
-        `Barge-in detectado (RMS: ${Math.round(rms)} > ${Math.round(dynamicThreshold)})`
-      );
-      this.isModelSpeaking = false;
-      this.playbackEndTime = 0;
-      return true;
+    if (rms > threshold) {
+      const wasClosed = now >= this.openUntil;
+      this.openUntil = now + this.hangoverMs;
+      this.stats.passed++;
+
+      if (wasClosed) {
+        this.stats.bargeIns++;
+        const flushed = this.preRoll;
+        const flushedMs = this.preRollBufferedMs;
+        this.preRoll = [];
+        this.preRollBufferedMs = 0;
+        logger.info(
+          'AUDIO',
+          `Barge-in detectado (RMS: ${Math.round(rms)} > ${Math.round(threshold)}), pre-roll enviado: ${Math.round(flushedMs)}ms`
+        );
+        return [...flushed, pcm16Chunk];
+      }
+      return [pcm16Chunk];
     }
 
-    return false;
+    if (now < this.openUntil) {
+      // Hangover: sílabas suaves entre sílabas fuertes
+      this.stats.passed++;
+      return [pcm16Chunk];
+    }
+
+    // Compuerta cerrada: silencio continuo en lugar de descartar, y se guarda el pre-roll
+    this.pushPreRoll(pcm16Chunk);
+    this.stats.silenced++;
+    return [Buffer.alloc(pcm16Chunk.length)];
   }
 
   public calculateRms(buffer: Buffer): number {
@@ -122,5 +196,26 @@ export class EchoSuppressionGate {
 
   public getPlaybackEndTime(): number {
     return this.playbackEndTime;
+  }
+
+  private getThreshold(): number {
+    return this.mode === 'strict'
+      ? Math.max(this.bargeInThresholdRms, 1300)
+      : Math.max(this.bargeInThresholdRms, this.ambientFloorRms * 2.4);
+  }
+
+  private pushPreRoll(chunk: Buffer): void {
+    this.preRoll.push(Buffer.from(chunk));
+    this.preRollBufferedMs += chunk.length / BYTES_PER_MS;
+    while (this.preRoll.length > 1 && this.preRollBufferedMs > this.preRollMs) {
+      const dropped = this.preRoll.shift();
+      if (dropped) this.preRollBufferedMs -= dropped.length / BYTES_PER_MS;
+    }
+  }
+
+  private resetGate(): void {
+    this.openUntil = 0;
+    this.preRoll = [];
+    this.preRollBufferedMs = 0;
   }
 }

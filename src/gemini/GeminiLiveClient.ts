@@ -6,6 +6,7 @@ import {
   StartSensitivity,
   ThinkingLevel,
 } from '@google/genai';
+import { EffectiveAudioSettings, resolveEffectiveAudio } from '../audio/audioProfiles.js';
 import { AppConfig } from '../config/env.js';
 import { logger } from '../logging/Logger.js';
 import { GuidePayload, NoiseSuppressionMode, VideoSourceMode } from '../native/NativeBridge.js';
@@ -63,6 +64,9 @@ export class GeminiLiveClient {
   private profile: LiveModelProfile;
   private activeApiVersion: 'v1beta' | 'v1alpha';
   private fallbackTried = false;
+  private audio: EffectiveAudioSettings;
+  private hintsDisabled = false;
+  private lastCloseReason = '';
   private isConnectedState = false;
   private shouldReconnect = true;
   private isConnecting = false;
@@ -80,6 +84,7 @@ export class GeminiLiveClient {
     this.config = config;
     this.callbacks = callbacks;
     this.profile = resolveLiveModelProfile(config.model, config.thinkingLevel);
+    this.audio = resolveEffectiveAudio(config);
     this.activeApiVersion =
       config.apiVersion === 'auto' ? this.profile.preferredApiVersion : config.apiVersion;
 
@@ -109,6 +114,21 @@ export class GeminiLiveClient {
   public getModelProfile(): LiveModelProfile {
     return this.profile;
   }
+
+  /** Pistas de idioma y vocabulario para el reconocimiento de la voz del usuario. */
+  private buildInputTranscriptionConfig(): Record<string, unknown> {
+    if (this.hintsDisabled) return {};
+    const cfg: Record<string, unknown> = {};
+    if (this.audio.inputLanguageCodes.length > 0) {
+      cfg.languageCodes = this.audio.inputLanguageCodes;
+    }
+    if (this.audio.customVocabulary.length > 0) {
+      cfg.customVocabulary = this.audio.customVocabulary;
+    }
+    return cfg;
+  }
+
+  private static readonly HINT_REJECTION = /language.?codes|custom.?vocabulary|input.?audio.?transcription/i;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private buildLiveConfig(): any {
@@ -159,7 +179,7 @@ export class GeminiLiveClient {
         parts: [{ text: this.buildEffectiveSystemPrompt() }],
       },
       tools: buildLiveToolsPayload(profile, this.activePacks),
-      inputAudioTranscription: {},
+      inputAudioTranscription: this.buildInputTranscriptionConfig(),
       outputAudioTranscription: {},
     };
 
@@ -194,15 +214,15 @@ export class GeminiLiveClient {
         automaticActivityDetection: {
           disabled: false,
           startOfSpeechSensitivity:
-            this.config.vadStartSensitivity === 'low'
+            this.audio.vad.start === 'low'
               ? StartSensitivity.START_SENSITIVITY_LOW
               : StartSensitivity.START_SENSITIVITY_HIGH,
           endOfSpeechSensitivity:
-            this.config.vadEndSensitivity === 'high'
+            this.audio.vad.end === 'high'
               ? EndSensitivity.END_SENSITIVITY_HIGH
               : EndSensitivity.END_SENSITIVITY_LOW,
-          prefixPaddingMs: this.config.vadPrefixPaddingMs,
-          silenceDurationMs: this.config.vadSilenceDurationMs,
+          prefixPaddingMs: this.audio.vad.prefixPaddingMs,
+          silenceDurationMs: this.audio.vad.silenceDurationMs,
         },
       };
     }
@@ -286,6 +306,7 @@ export class GeminiLiveClient {
 
             const code = e?.code || 1000;
             const reason = e?.reason || 'Cierre de sesión';
+            this.lastCloseReason = String(reason);
             logger.warn('WEBSOCKET', `Sesión WebSocket cerrada (código: ${code})`, {
               code,
               reason,
@@ -300,6 +321,7 @@ export class GeminiLiveClient {
               this.activeApiVersion === 'v1beta' &&
               !this.fallbackTried &&
               !/quota/i.test(String(reason)) &&
+              !GeminiLiveClient.HINT_REJECTION.test(String(reason)) &&
               (code === 1007 || code === 1008 || code === 1002 || code === 1011)
             ) {
               this.fallbackTried = true;
@@ -343,6 +365,21 @@ export class GeminiLiveClient {
       this.isConnectedState = false;
       this.session = null;
       const parsedError = err instanceof Error ? err : new Error(String(err));
+
+      const hintsInUse =
+        this.audio.inputLanguageCodes.length > 0 || this.audio.customVocabulary.length > 0;
+      if (
+        hintsInUse &&
+        !this.hintsDisabled &&
+        GeminiLiveClient.HINT_REJECTION.test(`${parsedError.message} ${this.lastCloseReason}`)
+      ) {
+        this.hintsDisabled = true;
+        logger.warn(
+          'WEBSOCKET',
+          `${this.profile.modelId} rechazó las pistas de idioma/vocabulario de la transcripción; reintentando sin ellas. Para silenciar este aviso usa CRISTI_INPUT_LANGUAGES=auto.`
+        );
+        return this.connect();
+      }
 
       if (
         this.config.apiVersion === 'auto' &&

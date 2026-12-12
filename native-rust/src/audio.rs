@@ -662,7 +662,17 @@ fn winmm_capture_session(
     let mut first_rn_frame = true;
     let mut aec_tail_frames: u32 = 0;
     let mut last_epoch = flush_epoch.load(Ordering::Relaxed);
-    let mut frame_counter: u64 = 0;
+    // Telemetría por ventanas de ~5 s (500 frames de 10 ms): refleja el nivel real durante el habla,
+    // no un único frame casi siempre en silencio.
+    let mut tm_frames: u32 = 0;
+    let mut tm_speech_frames: u32 = 0;
+    let mut tm_clip_frames: u32 = 0;
+    let mut tm_raw_rms_max: f32 = 0.0;
+    let mut tm_raw_peak_max: f32 = 0.0;
+    let mut tm_out_rms_max: f32 = 0.0;
+    let mut tm_vad_max: f32 = 0.0;
+    let mut tm_gain_sum: f32 = 0.0;
+    let mut tm_windows: u32 = 0;
     let mut prev_16k_sample = 0.0f32;
     let hdr_size = size_of::<WinMmWaveHdr>() as u32;
 
@@ -789,20 +799,47 @@ fn winmm_capture_session(
             }
 
             let out_rms = compute_rms(&mono_48k);
-            frame_counter += 1;
 
-            if frame_counter == 100 || frame_counter % 1000 == 0 {
-                eprintln!(
-                    "[cristi-native][audio-telemetry] capture={}Hz raw_rms={:.2} raw_peak={:.2} gain={:.2}x out_rms={:.2} vad={:.2} aec={} ns_mode={}",
-                    capture_rate,
-                    raw_rms,
-                    raw_peak,
-                    applied_gain,
-                    out_rms,
-                    vad_prob,
-                    aec_engaged,
-                    mode_val
-                );
+            tm_frames += 1;
+            if vad_prob >= 0.5 {
+                tm_speech_frames += 1;
+            }
+            if raw_peak >= 32000.0 {
+                tm_clip_frames += 1;
+            }
+            tm_raw_rms_max = tm_raw_rms_max.max(raw_rms);
+            tm_raw_peak_max = tm_raw_peak_max.max(raw_peak);
+            tm_out_rms_max = tm_out_rms_max.max(out_rms);
+            tm_vad_max = tm_vad_max.max(vad_prob);
+            tm_gain_sum += applied_gain;
+
+            if tm_frames >= 500 {
+                tm_windows += 1;
+                // Solo se registra si hubo actividad (o como latido cada ~60 s) para no saturar el log.
+                if tm_speech_frames > 0 || tm_raw_rms_max >= 150.0 || tm_windows % 12 == 1 {
+                    eprintln!(
+                        "[cristi-native][audio-telemetry] 5s capture={}Hz raw_rms_max={:.0} raw_peak_max={:.0} clip_frames={} out_rms_max={:.0} vad_max={:.2} speech_frames={}/{} gain_avg={:.2}x aec={} ns_mode={}",
+                        capture_rate,
+                        tm_raw_rms_max,
+                        tm_raw_peak_max,
+                        tm_clip_frames,
+                        tm_out_rms_max,
+                        tm_vad_max,
+                        tm_speech_frames,
+                        tm_frames,
+                        tm_gain_sum / tm_frames as f32,
+                        aec_engaged,
+                        mode_val
+                    );
+                }
+                tm_frames = 0;
+                tm_speech_frames = 0;
+                tm_clip_frames = 0;
+                tm_raw_rms_max = 0.0;
+                tm_raw_peak_max = 0.0;
+                tm_out_rms_max = 0.0;
+                tm_vad_max = 0.0;
+                tm_gain_sum = 0.0;
             }
 
             // 5. Anti-aliased 48kHz -> 16kHz decimation & 40ms packetization (1280 bytes = 640 samples)

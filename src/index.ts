@@ -2,20 +2,24 @@ import { loadConfig } from './config/env.js';
 import { TerminalUI } from './cli/TerminalUI.js';
 import { HotkeyManager } from './cli/Hotkeys.js';
 import { NativeBridge, NoiseSuppressionMode } from './native/NativeBridge.js';
+import { resolveEffectiveAudio } from './audio/audioProfiles.js';
 import { EchoSuppressionGate } from './audio/EchoSuppressionGate.js';
+import { RecognitionStats } from './audio/RecognitionStats.js';
 import { GeminiLiveClient } from './gemini/GeminiLiveClient.js';
 import { logger } from './logging/Logger.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  const audio = resolveEffectiveAudio(config);
 
   logger.system('Iniciando Cristi AI Companion 2.0 (Híbrido TypeScript + Rust)...', {
     model: config.model,
     voice: config.voice,
     apiVersion: config.apiVersion,
-    nsMode: config.nsMode,
+    audioProfile: audio.profile.id,
+    nsMode: audio.nsMode,
     micGain: config.micGain,
-    echoGateMode: config.echoGateMode,
+    echoGateMode: audio.echoGate,
     defaultShell: config.defaultShell,
     fps: config.screenStreamFps,
     logLevel: config.logLevel,
@@ -28,8 +32,19 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  logger.info('AUDIO', `Perfil de audio aplicado: ${audio.profile.label}`, {
+    vad: audio.vad,
+    nsMode: audio.nsMode,
+    echoGate: audio.echoGate,
+    gate: audio.gate,
+    inputLanguageCodes: audio.inputLanguageCodes,
+    customVocabulary: audio.customVocabulary,
+    overridesDesdeEnv: audio.overrides,
+    notas: audio.profile.notes,
+  });
+
   const initialVideoSource = config.screenStreamEnabled ? 'screen' : 'off';
-  let currentNsMode: NoiseSuppressionMode = config.nsMode;
+  let currentNsMode: NoiseSuppressionMode = audio.nsMode;
   let currentMicGain = config.micGain;
 
   const ui = new TerminalUI({
@@ -48,8 +63,29 @@ async function main(): Promise<void> {
 
   ui.init();
 
-  const echoGate = new EchoSuppressionGate({ mode: config.echoGateMode });
+  const echoGate = new EchoSuppressionGate({
+    mode: audio.echoGate,
+    bargeInThresholdRms: audio.gate.bargeInThresholdRms,
+    hangoverMs: audio.gate.hangoverMs,
+    preRollMs: audio.gate.preRollMs,
+  });
+  const recognition = new RecognitionStats(config.model, () => echoGate.getStats());
+  recognition.startPeriodic();
   const nativeBridge = new NativeBridge();
+
+  // Con auriculares no hay camino acústico altavoz -> micrófono: la compuerta solo podría dañar la voz.
+  nativeBridge.setOnRenderDevice((deviceName) => {
+    const isHeadphones = /auricular|headphone|headset|earbud|earphone|airpods|buds|\bcascos?\b|in-ear/i.test(
+      deviceName
+    );
+    if (isHeadphones && !audio.echoGateForced && echoGate.getMode() !== 'passthrough') {
+      echoGate.setMode('passthrough');
+      logger.info(
+        'AUDIO',
+        `Auriculares detectados (${deviceName}): compuerta anti-eco en passthrough (no hay eco acústico). Fíjalo con CRISTI_ECHO_GATE para desactivar la autodetección.`
+      );
+    }
+  });
 
   nativeBridge.setOnDrained(() => {
     echoGate.onAudioDrained();
@@ -80,6 +116,7 @@ async function main(): Promise<void> {
     },
     onUserTranscript: (text: string) => {
       logger.info('AUDIO', `Transcripción usuario: "${text}"`);
+      recognition.recordUserTranscript(text);
       ui.printUserTranscript(text);
     },
     onCristiTranscript: (text: string) => {
@@ -89,6 +126,7 @@ async function main(): Promise<void> {
     onInterrupted: () => {
       nativeBridge.flushPlayback();
       echoGate.onInterrupted();
+      recognition.recordInterruption();
       ui.updateState({ modelSpeaking: false });
       logger.info('AUDIO', 'Interrupción detectada: reproducción cancelada inmediatamente.');
     },
@@ -155,8 +193,8 @@ async function main(): Promise<void> {
 
   // Connect clean WASAPI+AGC+AEC3+RNNoise mic stream through adaptive barge-in gate
   nativeBridge.setOnMicAudio((pcm16Chunk: Buffer) => {
-    if (echoGate.shouldPassMicChunk(pcm16Chunk)) {
-      geminiClient.sendAudioChunk(pcm16Chunk);
+    for (const chunk of echoGate.process(pcm16Chunk)) {
+      geminiClient.sendAudioChunk(chunk);
     }
   });
 
@@ -226,6 +264,8 @@ async function main(): Promise<void> {
     if (isShuttingDown) return;
     isShuttingDown = true;
     logger.system('Iniciando procedimiento de apagado limpio...');
+    recognition.logSummary('fin de sesión');
+    recognition.stop();
     hotkeys.stop();
     nativeBridge.stop();
     geminiClient.disconnect();

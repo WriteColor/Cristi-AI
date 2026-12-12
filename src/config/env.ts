@@ -25,13 +25,18 @@ export interface AppConfig {
   proactiveVideo: boolean;
   affectiveDialog: boolean;
   translateTargetLanguage?: string;
-  vadStartSensitivity: 'high' | 'low';
-  vadEndSensitivity: 'high' | 'low';
-  vadPrefixPaddingMs: number;
-  vadSilenceDurationMs: number;
-  nsMode: NoiseSuppressionMode;
+  /** Overrides opcionales: si no se definen en .env, se usa el perfil de audio del modelo. */
+  vadStartSensitivity?: 'high' | 'low';
+  vadEndSensitivity?: 'high' | 'low';
+  vadPrefixPaddingMs?: number;
+  vadSilenceDurationMs?: number;
+  nsMode?: NoiseSuppressionMode;
   micGain: number;
-  echoGateMode: EchoGateMode;
+  echoGateMode?: EchoGateMode;
+  /** Pistas de idioma para la transcripción de entrada. [] = detección automática. undefined = perfil del modelo. */
+  inputLanguageCodes?: string[];
+  /** Vocabulario propio que sesga el reconocimiento (nombres, términos técnicos). */
+  customVocabulary: string[];
   screenStreamFps: number;
   screenStreamEnabled: boolean;
   defaultShell: 'powershell' | 'cmd' | 'bash';
@@ -43,6 +48,12 @@ export interface AppConfig {
 function parseBool(value: string | undefined, defaultVal: boolean): boolean {
   if (value === undefined) return defaultVal;
   return value.trim().toLowerCase() === 'true';
+}
+
+function parseOptionalInt(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const n = parseInt(value, 10);
+  return Number.isFinite(n) ? n : undefined;
 }
 
 function parseIntOr(value: string | undefined, defaultVal: number): number {
@@ -85,23 +96,40 @@ export function loadConfig(): AppConfig {
   const affectiveDialog = parseBool(process.env.CRISTI_AFFECTIVE_DIALOG, false);
   const translateTargetLanguage = process.env.CRISTI_TRANSLATE_TARGET || undefined;
 
-  const vadStartSensitivity =
-    process.env.CRISTI_VAD_START?.toLowerCase() === 'low' ? 'low' : 'high';
-  const vadEndSensitivity =
-    process.env.CRISTI_VAD_END?.toLowerCase() === 'high' ? 'high' : 'low';
-  const vadPrefixPaddingMs = parseIntOr(process.env.CRISTI_VAD_PREFIX_MS, 120);
-  const vadSilenceDurationMs = parseIntOr(process.env.CRISTI_VAD_SILENCE_MS, 550);
+  const rawVadStart = process.env.CRISTI_VAD_START?.trim().toLowerCase();
+  const vadStartSensitivity: 'high' | 'low' | undefined =
+    rawVadStart === 'high' || rawVadStart === 'low' ? rawVadStart : undefined;
+  const rawVadEnd = process.env.CRISTI_VAD_END?.trim().toLowerCase();
+  const vadEndSensitivity: 'high' | 'low' | undefined =
+    rawVadEnd === 'high' || rawVadEnd === 'low' ? rawVadEnd : undefined;
+  const vadPrefixPaddingMs = parseOptionalInt(process.env.CRISTI_VAD_PREFIX_MS);
+  const vadSilenceDurationMs = parseOptionalInt(process.env.CRISTI_VAD_SILENCE_MS);
 
-  const rawNs = (process.env.CRISTI_NS_MODE || 'balanced').toLowerCase();
-  const nsMode: NoiseSuppressionMode =
-    rawNs === 'off' || rawNs === 'aggressive' ? rawNs : 'balanced';
+  const rawNs = process.env.CRISTI_NS_MODE?.trim().toLowerCase();
+  const nsMode: NoiseSuppressionMode | undefined =
+    rawNs === 'off' || rawNs === 'balanced' || rawNs === 'aggressive' ? rawNs : undefined;
 
   const rawGain = parseFloat(process.env.CRISTI_MIC_GAIN || '0');
   const micGain = Number.isFinite(rawGain) && rawGain > 0 ? rawGain : 0;
 
-  const rawEchoGate = (process.env.CRISTI_ECHO_GATE || 'adaptive').toLowerCase();
-  const echoGateMode: EchoGateMode =
-    rawEchoGate === 'passthrough' || rawEchoGate === 'strict' ? rawEchoGate : 'adaptive';
+  const rawEchoGate = process.env.CRISTI_ECHO_GATE?.trim().toLowerCase();
+  const echoGateMode: EchoGateMode | undefined =
+    rawEchoGate === 'passthrough' || rawEchoGate === 'strict' || rawEchoGate === 'adaptive'
+      ? rawEchoGate
+      : undefined;
+
+  // CRISTI_INPUT_LANGUAGES="es-US" | "es-US,en-US" | "auto" (desactiva las pistas de idioma)
+  const rawLangs = process.env.CRISTI_INPUT_LANGUAGES?.trim();
+  const inputLanguageCodes: string[] | undefined =
+    rawLangs === undefined || rawLangs === ''
+      ? undefined
+      : rawLangs.toLowerCase() === 'auto' || rawLangs.toLowerCase() === 'off'
+        ? []
+        : rawLangs.split(',').map((c) => c.trim()).filter(Boolean);
+  const customVocabulary = (process.env.CRISTI_VOCABULARY || '')
+    .split(',')
+    .map((w) => w.trim())
+    .filter(Boolean);
 
   const screenStreamFps = parseIntOr(process.env.SCREEN_STREAM_FPS, 1);
   const screenStreamEnabled = parseBool(process.env.SCREEN_STREAM_ENABLED, true);
@@ -128,6 +156,8 @@ export function loadConfig(): AppConfig {
     nsMode,
     micGain,
     echoGateMode,
+    inputLanguageCodes,
+    customVocabulary,
     screenStreamFps,
     screenStreamEnabled,
     defaultShell,
