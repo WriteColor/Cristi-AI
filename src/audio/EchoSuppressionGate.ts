@@ -49,9 +49,9 @@ export class EchoSuppressionGate {
 
   /** Hueco máximo entre fragmentos fuertes para seguir contando como la misma ráfaga de voz */
   private readonly GAP_RESET_MS = 160;
-  private readonly hangoverMs: number;
-  private readonly preRollMs: number;
-  private readonly minSpeechMs: number;
+  private hangoverMs: number;
+  private preRollMs: number;
+  private minSpeechMs: number;
   private aboveMs = 0;
   private lastAboveAt = 0;
   private openUntil = 0;
@@ -83,6 +83,26 @@ export class EchoSuppressionGate {
     this.mode = mode;
     this.resetGate();
     logger.info('AUDIO', `Modo de compuerta anti-eco actualizado a: ${mode}`);
+  }
+
+  public updateConfig(options: EchoSuppressionOptions): void {
+    const envBargeIn = process.env.BARGE_IN_THRESHOLD_RMS
+      ? parseInt(process.env.BARGE_IN_THRESHOLD_RMS, 10)
+      : NaN;
+    if (!isNaN(envBargeIn)) {
+      this.bargeInThresholdRms = envBargeIn;
+    } else if (options.bargeInThresholdRms !== undefined) {
+      this.bargeInThresholdRms = options.bargeInThresholdRms;
+    }
+    if (options.mode) this.mode = options.mode;
+    if (options.hangoverMs !== undefined) this.hangoverMs = options.hangoverMs;
+    if (options.preRollMs !== undefined) this.preRollMs = options.preRollMs;
+    if (options.minSpeechMs !== undefined) this.minSpeechMs = options.minSpeechMs;
+    this.resetGate();
+    logger.info('AUDIO', 'Parámetros de compuerta anti-eco actualizados en caliente', {
+      mode: this.mode,
+      bargeInThresholdRms: this.bargeInThresholdRms,
+    });
   }
 
   public getMode(): EchoGateMode {

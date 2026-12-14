@@ -71,9 +71,13 @@ export class RecognitionStats {
   private timer: NodeJS.Timeout | null = null;
 
   constructor(
-    private readonly modelId: string,
+    private modelId: string,
     private readonly getGateStats: () => EchoGateStats
   ) {}
+
+  public setModel(modelId: string): void {
+    this.modelId = modelId;
+  }
 
   public recordUserTranscript(text: string, now: number = Date.now()): void {
     this.rawChunks++;

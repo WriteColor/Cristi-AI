@@ -1,5 +1,6 @@
 import pc from 'picocolors';
 import { LogEntry, LogCategory } from '../logging/Logger.js';
+import type { SettingsUIState } from './SettingsController.js';
 import {
   padRight,
   truncateVisible,
@@ -8,6 +9,8 @@ import {
   formatUptime,
   wordWrap
 } from './TUIUtils.js';
+
+export type UIViewMode = 'split' | 'logs-full' | 'settings';
 
 export interface UIState {
   connected: boolean;
@@ -24,7 +27,14 @@ export interface UIState {
   userName: string;
   defaultShell: string;
   nsMode?: 'off' | 'balanced' | 'aggressive';
+  eventsLevel?: 'off' | 'low' | 'medium' | 'high';
   logViewMode: 'split' | 'logs-full';
+  viewMode: UIViewMode;
+  pendingRestart: boolean;
+  pendingEnvKeys: string[];
+  pendingModel?: string;
+  pendingVoice?: string;
+  settingsState?: SettingsUIState;
 }
 
 export interface DialogueMessage {
@@ -74,9 +84,17 @@ export class TerminalUI {
       userName: 'Ariel',
       defaultShell: 'powershell',
       nsMode: 'balanced',
+      eventsLevel: 'medium',
       logViewMode: 'split',
+      viewMode: 'split',
+      pendingRestart: false,
+      pendingEnvKeys: [],
       ...initialState,
     };
+  }
+
+  public resetUptime(): void {
+    this.startTime = Date.now();
   }
 
   public init(): void {
@@ -152,7 +170,21 @@ export class TerminalUI {
 
   public toggleLogView(): 'split' | 'logs-full' {
     this.state.logViewMode = this.state.logViewMode === 'split' ? 'logs-full' : 'split';
+    this.state.viewMode = this.state.logViewMode;
+    this.render();
     return this.state.logViewMode;
+  }
+
+  public setViewMode(mode: UIViewMode): void {
+    if (mode === 'split' || mode === 'logs-full') {
+      this.state.logViewMode = mode;
+    }
+    this.state.viewMode = mode;
+    this.render();
+  }
+
+  public getViewMode(): UIViewMode {
+    return this.state.viewMode;
   }
 
   public clearDialogue(): void {
@@ -189,12 +221,18 @@ export class TerminalUI {
     const headerLines = this.renderHeader(cols);
     lines.push(...headerLines);
 
-    // 2. CUERPO PRINCIPAL (Split o Full Logs)
+    // 2. FOOTER (calculado antes para adaptar bodyHeight si los atajos ocupan 2 líneas)
+    const footerLines = this.renderFooter(cols);
+
+    // 3. CUERPO PRINCIPAL (Settings, Split o Full Logs)
     const headerHeight = headerLines.length;
-    const footerHeight = 4; // Footer panel tiene 4 líneas
+    const footerHeight = footerLines.length;
     const bodyHeight = Math.max(6, rows - headerHeight - footerHeight);
 
-    if (this.state.logViewMode === 'split' && cols >= 80) {
+    if (this.state.viewMode === 'settings') {
+      const settingsLines = this.renderSettingsBody(cols, bodyHeight);
+      lines.push(...settingsLines);
+    } else if (this.state.logViewMode === 'split' && cols >= 80) {
       const splitLines = this.renderSplitBody(cols, bodyHeight);
       lines.push(...splitLines);
     } else {
@@ -202,8 +240,6 @@ export class TerminalUI {
       lines.push(...fullLogLines);
     }
 
-    // 3. FOOTER (4 líneas)
-    const footerLines = this.renderFooter(cols);
     lines.push(...footerLines);
 
     // Ajustar exactamente al alto de pantalla y escribir en un solo golpe de búfer
@@ -233,12 +269,20 @@ export class TerminalUI {
     const topLine = leftTitle + pc.dim('─'.repeat(middleDashes)) + rightInfo;
 
     // Línea intermedia con datos de sesión
-    const modelTag = pc.dim('Modelo: ') + pc.cyan(truncateVisible(this.state.model, 32));
-    const voiceTag = pc.dim('Voz: ') + pc.magenta(this.state.voice);
+    const maxModelWidth = this.state.pendingRestart ? 18 : 30;
+    const sep = this.state.pendingRestart ? pc.dim(' │ ') : `  ${pc.dim('│')}  `;
+    const modelTag = pc.dim('Modelo: ') + pc.cyan(truncateVisible(this.state.model, maxModelWidth));
+    const voiceTag = pc.dim('Voz: ') + pc.magenta(truncateVisible(this.state.voice, 16));
     const userTag = pc.dim('Usuario: ') + pc.yellow(this.state.userName);
     const shellTag = pc.dim('Shell: ') + pc.green(this.state.defaultShell);
+    const envBadge = this.state.pendingRestart
+      ? `${sep}${pc.bgYellow(pc.black(' ⚠ .env [r] '))}`
+      : '';
 
-    const infoContent = ` ${modelTag}  ${pc.dim('│')}  ${voiceTag}  ${pc.dim('│')}  ${userTag}  ${pc.dim('│')}  ${shellTag}`;
+    const infoContent = truncateVisible(
+      ` ${modelTag}${sep}${voiceTag}${sep}${userTag}${sep}${shellTag}${envBadge}`,
+      cols - 2
+    );
     const midLine = pc.dim('│') + padRight(infoContent, cols - 2) + pc.dim('│');
 
     const bottomLine = pc.dim('╰' + '─'.repeat(cols - 2) + '╯');
@@ -446,6 +490,156 @@ export class TerminalUI {
     return lines;
   }
 
+  private renderSettingsBody(cols: number, height: number): string[] {
+    const lines: string[] = [];
+    const innerWidth = Math.max(10, cols - 4);
+    const settings = this.state.settingsState;
+
+    const headerTitle = pc.bold(pc.cyan(' ⚙ Configuraciones (Modelo y Voz · .env) '));
+    const rightBadge = pc.dim('[Esc / a] Volver ─╮');
+    const leftBorder = pc.dim('╭─') + headerTitle;
+    const dashes = Math.max(0, cols - visibleWidth(leftBorder) - visibleWidth(rightBadge));
+    lines.push(leftBorder + pc.dim('─'.repeat(dashes)) + rightBadge);
+
+    if (!settings) {
+      while (lines.length < height - 1) {
+        lines.push(pc.dim('│ ') + padRight(pc.dim('Cargando configuraciones...'), innerWidth) + pc.dim(' │'));
+      }
+      lines.push(pc.dim('╰' + '─'.repeat(cols - 2) + '╯'));
+      return lines;
+    }
+
+    // Fila 1: Pestañas + estado de .env
+    const modelTabLabel =
+      settings.activeTab === 'model'
+        ? pc.bgCyan(pc.black(' [1] Modelo de Gemini '))
+        : pc.dim(' [1] Modelo de Gemini ');
+    const voiceTabLabel =
+      settings.activeTab === 'voice'
+        ? pc.bgMagenta(pc.black(' [2] Voz de Cristi '))
+        : pc.dim(' [2] Voz de Cristi ');
+    const envStatus = this.state.pendingRestart
+      ? pc.yellow(`⚠ .env pendiente (${this.state.pendingEnvKeys.slice(0, 3).join(', ')})`)
+      : pc.green('✓ Sincronizado con .env');
+    const tabRow = truncateVisible(`${modelTabLabel}  ${voiceTabLabel}   ${pc.dim('│')}   ${envStatus}`, innerWidth);
+    lines.push(pc.dim('│ ') + padRight(tabRow, innerWidth) + pc.dim(' │'));
+
+    // Fila 2: Barra de búsqueda y catálogo
+    const cursor = settings.searchMode ? pc.cyan('█') : '';
+    const searchLabel = settings.searchMode ? pc.cyan('Buscar: ') : pc.dim('Filtro [/]: ');
+    const searchText = settings.searchQuery
+      ? pc.white(settings.searchQuery) + cursor
+      : settings.searchMode
+        ? cursor
+        : pc.dim('(escribe / para filtrar o poner ID manual)');
+
+    let catalogInfo = '';
+    if (settings.activeTab === 'voice') {
+      if (settings.catalogLoading) {
+        const sp = this.brailleSpinner[this.animTick % this.brailleSpinner.length];
+        catalogInfo = pc.yellow(`${sp} Cargando catálogo API...`);
+      } else if (settings.catalogLoaded) {
+        catalogInfo = pc.green(`Catálogo API: ${settings.catalogCount} voces`);
+      } else {
+        catalogInfo = pc.cyan('[f]') + pc.dim(` Cargar +2000 voces (${settings.catalogCount} clásicas)`);
+      }
+    } else {
+      catalogInfo = pc.dim(`${settings.items.length} opciones`);
+    }
+
+    const searchLeft = `${searchLabel}${searchText}`;
+    const gapWidth = Math.max(2, innerWidth - visibleWidth(searchLeft) - visibleWidth(catalogInfo));
+    const searchRow = truncateVisible(
+      searchLeft + ' '.repeat(gapWidth) + catalogInfo,
+      innerWidth
+    );
+    lines.push(pc.dim('│ ') + padRight(searchRow, innerWidth) + pc.dim(' │'));
+
+    // Separador fino
+    lines.push(pc.dim('├' + '─'.repeat(cols - 2) + '┤'));
+
+    // Filas reservadas debajo de la lista: status (1) + ayuda (1) + borde inferior (1) = 3
+    const listHeight = Math.max(2, height - lines.length - 3);
+    const items = settings.items;
+
+    if (items.length === 0) {
+      lines.push(pc.dim('│ ') + padRight(pc.dim('Sin coincidencias.'), innerWidth) + pc.dim(' │'));
+      for (let i = 1; i < listHeight; i++) {
+        lines.push(pc.dim('│ ') + ' '.repeat(innerWidth) + pc.dim(' │'));
+      }
+    } else {
+      const selected = Math.max(0, Math.min(items.length - 1, settings.selectedIndex));
+      let start = Math.max(0, selected - Math.floor(listHeight / 2));
+      if (start + listHeight > items.length) {
+        start = Math.max(0, items.length - listHeight);
+      }
+      const slice = items.slice(start, start + listHeight);
+
+      for (let i = 0; i < listHeight; i++) {
+        const item = slice[i];
+        if (!item) {
+          lines.push(pc.dim('│ ') + ' '.repeat(innerWidth) + pc.dim(' │'));
+          continue;
+        }
+        const absoluteIdx = start + i;
+        const isSelected = absoluteIdx === selected;
+        const pointer = isSelected ? pc.cyan('▸ ') : '  ';
+
+        const badges: string[] = [];
+        if (item.isActive) badges.push(pc.green('● Activo'));
+        if (item.isInEnv && !item.isActive) badges.push(pc.yellow('◆ .env'));
+        if (item.isCustom) badges.push(pc.magenta('✎ Manual'));
+        const badgeStr = badges.length > 0 ? ' ' + badges.join(' ') : '';
+
+        const titleFormatted = isSelected
+          ? pc.bold(pc.white(item.title))
+          : item.isActive
+            ? pc.cyan(item.title)
+            : item.title;
+        const subFormatted = item.subtitle ? pc.dim(` — ${item.subtitle}`) : '';
+
+        const rowContent = truncateVisible(
+          `${pointer}${titleFormatted}${badgeStr}${subFormatted}`,
+          innerWidth
+        );
+        lines.push(pc.dim('│ ') + padRight(rowContent, innerWidth) + pc.dim(' │'));
+      }
+    }
+
+    // Línea de feedback / resumen activo
+    let feedbackLine = '';
+    if (settings.statusMessage) {
+      feedbackLine = settings.statusIsError
+        ? pc.red(`✗ ${settings.statusMessage}`)
+        : pc.green(settings.statusMessage);
+    } else if (this.state.pendingRestart) {
+      feedbackLine = pc.yellow(
+        `⚠ Cambios en .env pendientes (${this.state.pendingEnvKeys.join(', ')}) — pulsa [r] para reiniciar todo`
+      );
+    } else {
+      feedbackLine = pc.dim(
+        `Activo: ${this.state.model} · Voz: ${this.state.voice} (Enter guarda en .env y aplica en caliente)`
+      );
+    }
+    lines.push(pc.dim('│ ') + padRight(truncateVisible(feedbackLine, innerWidth), innerWidth) + pc.dim(' │'));
+
+    // Línea de controles de ayuda
+    const helpParts = [
+      `${pc.cyan('[↑/↓]')} Mover`,
+      `${pc.cyan('[Tab/←/→]')} Pestaña`,
+      `${pc.cyan('[Enter]')} Guardar .env y aplicar`,
+      `${pc.cyan('[/]')} Buscar/Manual`,
+      ...(settings.activeTab === 'voice' ? [`${pc.cyan('[f]')} Catálogo API`] : []),
+      `${pc.yellow('[r]')} Reiniciar todo`,
+      `${pc.cyan('[Esc/a]')} Volver`,
+    ];
+    const helpText = truncateVisible(helpParts.join('  '), innerWidth);
+    lines.push(pc.dim('│ ') + padRight(helpText, innerWidth) + pc.dim(' │'));
+
+    lines.push(pc.dim('╰' + '─'.repeat(cols - 2) + '╯'));
+    return lines;
+  }
+
   private renderFooter(cols: number): string[] {
     const innerWidth = Math.max(10, cols - 4);
 
@@ -485,28 +679,60 @@ export class TerminalUI {
         ? `  ${pc.dim('│')}  ${pc.magenta('✨ Guía Visual Activa')}`
         : '';
 
-      toolLine = pc.dim('✨ Listo • ') + `${micPill}  ${pc.dim('│')}  ${videoPill}${guidePill}`;
+      const eventsLabel =
+        this.state.eventsLevel === 'off'
+          ? pc.dim('💬 Eventos Off')
+          : pc.magenta(
+              `💬 Eventos ${this.state.eventsLevel === 'high' ? 'Alto' : this.state.eventsLevel === 'low' ? 'Bajo' : 'Medio'}`
+            );
+
+      const restartPill = this.state.pendingRestart
+        ? ` ${pc.dim('│')} ${pc.yellow('⚠ .env [r]')}`
+        : '';
+
+      toolLine =
+        pc.dim('✨ Listo • ') +
+        `${micPill} ${pc.dim('│')} ${videoPill} ${pc.dim('│')} ${eventsLabel}${guidePill}${restartPill}`;
     }
 
-    const midLine1 = pc.dim('│ ') + padRight(toolLine, innerWidth) + pc.dim(' │');
+    const midLine1 = pc.dim('│ ') + padRight(truncateVisible(toolLine, innerWidth), innerWidth) + pc.dim(' │');
 
-    // 2. Barra de atajos interactivos
-    const kMute = `${pc.cyan('[m]')} ${this.state.micMuted ? pc.red('Unmute') : pc.green('Mute')}`;
-    const kDsp = `${pc.cyan('[n]')} DSP`;
-    const kVideo = `${pc.cyan('[v]')} ${this.state.videoSource === 'screen' ? pc.yellow('Pantalla') : pc.dim('Pantalla')}`;
-    const kCam = `${pc.cyan('[w]')} ${this.state.videoSource === 'camera' ? pc.cyan('Cámara') : pc.dim('Cámara')}`;
-    const kSnap = `${pc.cyan('[s]')} Snapshot`;
-    const kGuide = `${pc.cyan('[x]')} Guía`;
-    const kLogs = `${pc.cyan('[l]')} ${this.state.logViewMode === 'split' ? 'Logs Full' : 'Split'}`;
-    const kClear = `${pc.cyan('[c]')} Limpiar`;
-    const kQuit = `${pc.cyan('[q]')} Salir`;
+    // 2. Barra de atajos interactivos (se envuelve por ítem si no cabe en una línea)
+    const shortcutItems = [
+      `${pc.cyan('[m]')} ${this.state.micMuted ? pc.red('Unmute') : pc.green('Mute')}`,
+      `${pc.cyan('[n]')} DSP`,
+      `${pc.cyan('[e]')} Evt`,
+      `${pc.cyan('[v]')} ${this.state.videoSource === 'screen' ? pc.yellow('Pant') : pc.dim('Pant')}`,
+      `${pc.cyan('[w]')} ${this.state.videoSource === 'camera' ? pc.cyan('Cam') : pc.dim('Cam')}`,
+      `${pc.cyan('[s]')} Foto`,
+      `${pc.cyan('[x]')} Guía`,
+      `${pc.cyan('[l]')} ${this.state.logViewMode === 'split' ? 'Logs' : 'Split'}`,
+      `${pc.cyan('[c]')} Limp`,
+      `${pc.cyan('[a]')} ${this.state.viewMode === 'settings' ? pc.magenta('Config') : 'Config'}`,
+      `${this.state.pendingRestart ? pc.bgYellow(pc.black(' [r] Reiniciar ')) : `${pc.yellow('[r]')} Reiniciar`}`,
+      `${pc.cyan('[q]')} Salir`,
+    ];
 
-    const shortcuts = `${kMute}  ${kDsp}  ${kVideo}  ${kCam}  ${kSnap}  ${kGuide}  ${kLogs}  ${kClear}  ${kQuit}`;
-    const midLine2 = pc.dim('│ ') + padRight(shortcuts, innerWidth) + pc.dim(' │');
+    const shortcutLines: string[] = [];
+    let current = '';
+    for (const item of shortcutItems) {
+      const candidate = current ? `${current}  ${item}` : item;
+      if (visibleWidth(candidate) <= innerWidth) {
+        current = candidate;
+      } else {
+        if (current) shortcutLines.push(current);
+        current = item;
+      }
+    }
+    if (current) shortcutLines.push(current);
+
+    const midShortcutRows = shortcutLines.map(
+      (line) => pc.dim('│ ') + padRight(line, innerWidth) + pc.dim(' │')
+    );
 
     // Borde inferior
     const bottomLine = pc.dim('╰' + '─'.repeat(cols - 2) + '╯');
 
-    return [topLine, midLine1, midLine2, bottomLine];
+    return [topLine, midLine1, ...midShortcutRows, bottomLine];
   }
 }

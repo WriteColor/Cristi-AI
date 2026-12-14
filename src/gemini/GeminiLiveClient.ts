@@ -120,6 +120,7 @@ export class GeminiLiveClient {
   private lastClientActivityAt = Date.now();
   private activePacks = new Set<CapabilityPackName>();
   private cancelledToolCallIds = new Set<string>();
+  private connectionGeneration = 0;
   private toolExecutor: ToolExecutor;
 
   constructor(config: AppConfig, callbacks: GeminiLiveCallbacks = {}) {
@@ -131,14 +132,17 @@ export class GeminiLiveClient {
       config.apiVersion === 'auto' ? this.profile.preferredApiVersion : config.apiVersion;
 
     this.initSdkClient(this.activeApiVersion);
+    this.toolExecutor = this.createToolExecutor();
+  }
 
-    this.toolExecutor = new ToolExecutor(config, {
-      onCaptureScreenRequest: callbacks.onCaptureScreenRequest,
+  private createToolExecutor(): ToolExecutor {
+    return new ToolExecutor(this.config, {
+      onCaptureScreenRequest: this.callbacks.onCaptureScreenRequest,
       onSendVideoFrame: (b64) => this.sendVideoFrame(b64),
-      onSetVisionMode: callbacks.onSetVisionMode,
-      onDrawVisualGuide: callbacks.onDrawVisualGuide,
-      onClearVisualGuide: callbacks.onClearVisualGuide,
-      onConfigureMicDsp: callbacks.onConfigureMicDsp,
+      onSetVisionMode: this.callbacks.onSetVisionMode,
+      onDrawVisualGuide: this.callbacks.onDrawVisualGuide,
+      onClearVisualGuide: this.callbacks.onClearVisualGuide,
+      onConfigureMicDsp: this.callbacks.onConfigureMicDsp,
       onLoadCapabilityPack: async (pack) => this.loadCapabilityPack(pack),
       onUnloadCapabilityPack: async (pack) => this.unloadCapabilityPack(pack),
       getActivePacks: () => Array.from(this.activePacks),
@@ -444,6 +448,7 @@ export class GeminiLiveClient {
 
   public async connect(): Promise<void> {
     if (this.isConnecting) return;
+    const gen = ++this.connectionGeneration;
     this.isConnecting = true;
     this.shouldReconnect = true;
     if (this.reconnectTimer) {
@@ -484,10 +489,12 @@ export class GeminiLiveClient {
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onmessage: (msg: any) => {
+            if (gen !== this.connectionGeneration) return;
             this.handleServerMessage(msg as ServerMessage);
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onerror: (err: any) => {
+            if (gen !== this.connectionGeneration) return;
             const parsedError =
               err instanceof Error
                 ? err
@@ -501,6 +508,7 @@ export class GeminiLiveClient {
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onclose: (e: any) => {
+            if (gen !== this.connectionGeneration) return;
             this.stopKeepaliveTimer();
             this.clearGoAwayTimer();
             const planned = this.plannedClose;
@@ -553,6 +561,15 @@ export class GeminiLiveClient {
         },
       });
 
+      if (gen !== this.connectionGeneration || !this.shouldReconnect) {
+        try {
+          session.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
       established = true;
       this.hasConnectedOnce = true;
       this.session = session;
@@ -573,6 +590,7 @@ export class GeminiLiveClient {
       });
       this.callbacks.onConnected?.(this.profile, this.activeApiVersion);
     } catch (err) {
+      if (gen !== this.connectionGeneration) return;
       this.isConnecting = false;
       this.isConnectedState = false;
       this.session = null;
@@ -941,12 +959,95 @@ export class GeminiLiveClient {
     this.session.sendRealtimeInput({ text });
   }
 
+  /**
+   * Envía un impulso interno de texto para que el modelo hable por iniciativa propia.
+   * `client_content` con turnComplete interrumpe la generación en curso: solo usar con el modelo en silencio.
+   */
+  public sendInitiative(text: string, transport: 'realtime_text' | 'client_content'): boolean {
+    if (!this.isConnectedState || !this.session || this.profile.isTranslateOnly) return false;
+    this.lastClientActivityAt = Date.now();
+    try {
+      if (transport === 'client_content') {
+        this.session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text }] }],
+          turnComplete: true,
+        });
+      } else {
+        this.session.sendRealtimeInput({ text });
+      }
+      return true;
+    } catch (err) {
+      logger.warn('WEBSOCKET', 'No se pudo enviar el impulso de iniciativa', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  }
+
+  /** Hay un cierre de conexión planificado (GoAway) o una conexión en curso: mejor no iniciar nada. */
+  public isClosingSoon(): boolean {
+    return this.goAwayTimer !== null || this.isConnecting;
+  }
+
   public isConnected(): boolean {
     return this.isConnectedState;
   }
 
+  /**
+   * Aplica una nueva configuración en caliente (p. ej. cambio de modelo o voz desde el TUI)
+   * y abre una sesión Live fresca conservando la memoria reciente de conversación.
+   */
+  public async reconfigureAndReconnect(newConfig: AppConfig): Promise<void> {
+    this.stopKeepaliveTimer();
+    this.clearGoAwayTimer();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    this.config = newConfig;
+    this.profile = resolveLiveModelProfile(newConfig.model, newConfig.thinkingLevel);
+    this.audio = resolveEffectiveAudio(newConfig);
+    this.hintsDisabled = false;
+    this.fallbackTried = false;
+    this.resumptionHandle = null;
+    this.reconnectAttempts = 0;
+    this.abnormalCloses = 0;
+    this.activeApiVersion =
+      newConfig.apiVersion === 'auto' ? this.profile.preferredApiVersion : newConfig.apiVersion;
+    this.initSdkClient(this.activeApiVersion);
+    this.toolExecutor = this.createToolExecutor();
+    this.shouldReconnect = true;
+
+    logger.system(
+      `Aplicando nueva configuración en caliente (modelo=${this.profile.modelId}, voz=${newConfig.voice})...`
+    );
+
+    if (this.session && this.isConnectedState) {
+      this.plannedClose = true;
+      try {
+        this.session.close();
+      } catch {
+        this.session = null;
+        this.isConnectedState = false;
+        this.isConnecting = false;
+        await this.connect();
+      }
+      return;
+    }
+
+    // Si estaba conectando o desconectado, invalidar intento previo y reconectar directo
+    this.connectionGeneration++;
+    this.isConnecting = false;
+    this.isConnectedState = false;
+    this.session = null;
+    await this.connect();
+  }
+
   public disconnect(): void {
+    this.connectionGeneration++;
     this.shouldReconnect = false;
+    this.isConnecting = false;
     this.stopKeepaliveTimer();
     this.clearGoAwayTimer();
     if (this.reconnectTimer) {

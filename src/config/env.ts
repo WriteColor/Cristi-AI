@@ -1,16 +1,10 @@
-import dotenv from 'dotenv';
-import path from 'path';
-import fs from 'fs';
+import type { EventsLevel, EventsTransport } from '../gemini/InitiativeScheduler.js';
 import { normalizeLiveModelId, ThinkingLevelOption } from '../gemini/models.js';
 import { NoiseSuppressionMode } from '../native/NativeBridge.js';
+import { reloadEnvIntoProcess } from './EnvFileManager.js';
 
-// Load .env from workspace root
-const envPath = path.resolve(process.cwd(), '.env');
-if (fs.existsSync(envPath)) {
-  dotenv.config({ path: envPath });
-} else {
-  dotenv.config();
-}
+// Load .env from workspace root (tracking keys so reload removes deleted/commented entries)
+reloadEnvIntoProcess();
 
 export type EchoGateMode = 'adaptive' | 'passthrough' | 'strict';
 export type ApiVersionPref = 'auto' | 'v1beta' | 'v1alpha';
@@ -44,6 +38,10 @@ export interface AppConfig {
   videoIdleIntervalMs: number;
   /** Solo 2.5: deja que el modelo decida no responder a audio que no va dirigido a él */
   proactiveAudio: boolean;
+  /** Con qué frecuencia Cristi toma la iniciativa de hablar tras un rato en silencio */
+  eventsLevel: EventsLevel;
+  /** Cómo se envía el impulso de texto al modelo */
+  eventsTransport: EventsTransport;
   screenStreamEnabled: boolean;
   defaultShell: 'powershell' | 'cmd' | 'bash';
   userName: string;
@@ -141,6 +139,15 @@ export function loadConfig(): AppConfig {
   const sessionRefreshMinutes = Math.max(0, parseIntOr(process.env.CRISTI_SESSION_REFRESH_MIN, 20));
   const videoIdleIntervalMs = Math.max(0, parseIntOr(process.env.CRISTI_VIDEO_IDLE_INTERVAL_MS, 4000));
   const proactiveAudio = parseBool(process.env.CRISTI_PROACTIVE_AUDIO, true);
+  const rawEvents = process.env.CRISTI_EVENTS?.trim().toLowerCase();
+  const eventsLevel: EventsLevel =
+    rawEvents === 'off' || rawEvents === 'low' || rawEvents === 'medium' || rawEvents === 'high'
+      ? rawEvents
+      : 'medium';
+  const eventsTransport: EventsTransport =
+    process.env.CRISTI_EVENTS_TRANSPORT?.trim().toLowerCase() === 'client_content'
+      ? 'client_content'
+      : 'realtime_text';
   const screenStreamEnabled = parseBool(process.env.SCREEN_STREAM_ENABLED, true);
   const defaultShell =
     (process.env.DEFAULT_SHELL as 'powershell' | 'cmd' | 'bash') || 'powershell';
@@ -171,6 +178,8 @@ export function loadConfig(): AppConfig {
     sessionRefreshMinutes,
     videoIdleIntervalMs,
     proactiveAudio,
+    eventsLevel,
+    eventsTransport,
     screenStreamEnabled,
     defaultShell,
     userName,

@@ -94,6 +94,15 @@ export class Logger {
     }
   }
 
+  public reloadFromEnv(): void {
+    const envLevel = (process.env.LOG_LEVEL || 'INFO').toUpperCase() as LogLevel;
+    if (this.levelWeights[envLevel] !== undefined) {
+      this.currentLogLevel = envLevel;
+    } else {
+      this.currentLogLevel = 'INFO';
+    }
+  }
+
   public onLog(listener: (entry: LogEntry) => void): () => void {
     this.listeners.push(listener);
     return () => {

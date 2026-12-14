@@ -310,9 +310,58 @@ export class NativeBridge {
       logger.info('SYSTEM', 'Deteniendo demonio nativo Rust...');
       this.flushPlayback();
       this.clearVisualGuide();
+      try {
+        this.process.stdin?.end();
+      } catch {
+        // ignore
+      }
       this.process.kill();
       this.process = null;
       this.isReadyState = false;
     }
+  }
+
+  public async stopAsync(timeoutMs: number = 1200): Promise<void> {
+    const proc = this.process;
+    if (!proc) {
+      this.isReadyState = false;
+      return;
+    }
+    logger.info('SYSTEM', 'Deteniendo demonio nativo Rust para reinicio...');
+    this.flushPlayback();
+    this.clearVisualGuide();
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.process = null;
+        this.isReadyState = false;
+        resolve();
+      };
+
+      const timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        finish();
+      }, timeoutMs);
+
+      proc.once('exit', finish);
+      try {
+        proc.stdin?.end();
+      } catch {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        finish();
+      }
+    });
   }
 }
