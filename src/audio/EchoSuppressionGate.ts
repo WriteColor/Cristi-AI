@@ -8,6 +8,8 @@ export interface EchoSuppressionOptions {
   hangoverMs?: number;
   /** ms de audio retenido antes de abrir la compuerta, que se envía al abrirla (evita perder el inicio) */
   preRollMs?: number;
+  /** ms de voz sostenida por encima del umbral para abrir la compuerta (filtra golpes y chasquidos) */
+  minSpeechMs?: number;
 }
 
 export interface EchoGateStats {
@@ -45,8 +47,13 @@ export class EchoSuppressionGate {
   private mode: EchoGateMode;
   private ambientFloorRms = 120;
 
+  /** Hueco máximo entre fragmentos fuertes para seguir contando como la misma ráfaga de voz */
+  private readonly GAP_RESET_MS = 160;
   private readonly hangoverMs: number;
   private readonly preRollMs: number;
+  private readonly minSpeechMs: number;
+  private aboveMs = 0;
+  private lastAboveAt = 0;
   private openUntil = 0;
   private preRoll: Buffer[] = [];
   private preRollBufferedMs = 0;
@@ -60,13 +67,15 @@ export class EchoSuppressionGate {
       (!isNaN(envBargeIn) ? envBargeIn : options.bargeInThresholdRms) || 600;
     this.mode = options.mode || 'adaptive';
     this.hangoverMs = options.hangoverMs ?? 400;
-    this.preRollMs = options.preRollMs ?? 200;
+    this.preRollMs = options.preRollMs ?? 280;
+    this.minSpeechMs = options.minSpeechMs ?? 120;
 
     logger.debug('AUDIO', 'Compuerta anti-eco (barge-in) inicializada', {
       mode: this.mode,
       bargeInThresholdRms: this.bargeInThresholdRms,
       hangoverMs: this.hangoverMs,
       preRollMs: this.preRollMs,
+      minSpeechMs: this.minSpeechMs,
     });
   }
 
@@ -144,13 +153,26 @@ export class EchoSuppressionGate {
     }
 
     const threshold = this.getThreshold();
+    const chunkMs = pcm16Chunk.length / BYTES_PER_MS;
+    const isOpen = now < this.openUntil;
 
     if (rms > threshold) {
-      const wasClosed = now >= this.openUntil;
-      this.openUntil = now + this.hangoverMs;
-      this.stats.passed++;
+      if (isOpen) {
+        this.openUntil = now + this.hangoverMs;
+        this.stats.passed++;
+        return [pcm16Chunk];
+      }
 
-      if (wasClosed) {
+      // Compuerta cerrada: se exige voz sostenida (varios fragmentos seguidos por encima del umbral) para
+      // abrirla. Un golpe, un chasquido o una tos de 40 ms ya no interrumpen a Cristi.
+      if (now - this.lastAboveAt > this.GAP_RESET_MS) this.aboveMs = 0;
+      this.lastAboveAt = now;
+      this.aboveMs += chunkMs;
+
+      if (this.aboveMs >= this.minSpeechMs) {
+        this.aboveMs = 0;
+        this.openUntil = now + this.hangoverMs;
+        this.stats.passed++;
         this.stats.bargeIns++;
         const flushed = this.preRoll;
         const flushedMs = this.preRollBufferedMs;
@@ -162,14 +184,19 @@ export class EchoSuppressionGate {
         );
         return [...flushed, pcm16Chunk];
       }
-      return [pcm16Chunk];
+
+      this.pushPreRoll(pcm16Chunk);
+      this.stats.silenced++;
+      return [Buffer.alloc(pcm16Chunk.length)];
     }
 
-    if (now < this.openUntil) {
+    if (isOpen) {
       // Hangover: sílabas suaves entre sílabas fuertes
       this.stats.passed++;
       return [pcm16Chunk];
     }
+
+    if (now - this.lastAboveAt > this.GAP_RESET_MS) this.aboveMs = 0;
 
     // Compuerta cerrada: silencio continuo en lugar de descartar, y se guarda el pre-roll
     this.pushPreRoll(pcm16Chunk);
@@ -213,8 +240,13 @@ export class EchoSuppressionGate {
     }
   }
 
+  public getAmbientFloorRms(): number {
+    return this.ambientFloorRms;
+  }
+
   private resetGate(): void {
     this.openUntil = 0;
+    this.aboveMs = 0;
     this.preRoll = [];
     this.preRollBufferedMs = 0;
   }

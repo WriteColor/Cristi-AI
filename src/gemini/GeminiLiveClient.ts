@@ -8,6 +8,7 @@ import {
 } from '@google/genai';
 import { EffectiveAudioSettings, resolveEffectiveAudio } from '../audio/audioProfiles.js';
 import { AppConfig } from '../config/env.js';
+import type { ConversationMemory } from './ConversationMemory.js';
 import { logger } from '../logging/Logger.js';
 import { GuidePayload, NoiseSuppressionMode, VideoSourceMode } from '../native/NativeBridge.js';
 import {
@@ -51,7 +52,27 @@ export interface PrebuiltVoiceInfo {
   gender?: string;
   accent?: string;
   languageCode?: string;
+  regionCode?: string;
   description?: string;
+  /** Arquetipo vocal, p. ej. "Warm, Friendly": la etiqueta más útil para buscar un tono */
+  persona?: string;
+  pitch?: string;
+  context?: string;
+  /** Muestra de audio, si la API la incluye en el listado */
+  sampleAudio?: { data: string; mimeType: string };
+}
+
+/** Filtros de GET /v1beta/voices (coincidencia exacta, sin distinguir mayúsculas). */
+export interface VoiceQuery {
+  /** Atajo: mujeres con persona cálida/suave (se filtra localmente sobre los campos descriptivos) */
+  warmFemaleOnly?: boolean;
+  languageCode?: string;
+  gender?: string[];
+  persona?: string[];
+  pitch?: string[];
+  accent?: string[];
+  /** Búsqueda libre de texto */
+  search?: string;
 }
 
 function toSdkThinkingLevel(level: ThinkingLevelOption): ThinkingLevel {
@@ -82,6 +103,12 @@ export class GeminiLiveClient {
   private lastCloseCode: number | null = null;
   private abnormalCloses = 0;
   private hasConnectedOnce = false;
+  private sessionStartedAt = 0;
+  private memory: ConversationMemory | null = null;
+  private idleProbe: (() => boolean) | null = null;
+  private goAwayTimer: NodeJS.Timeout | null = null;
+  private pendingToolCalls = 0;
+  private plannedClose = false;
   private isConnectedState = false;
   private shouldReconnect = true;
   private isConnecting = false;
@@ -135,9 +162,7 @@ export class GeminiLiveClient {
    * El SDK devuelve una página por llamada ({ voices, next_page_token }); aquí se recorren todas.
    * Los filtros viajan planos en la petición, sin `config`.
    */
-  public async listPrebuiltVoices(
-    options: { warmFemaleOnly?: boolean; languageCode?: string } = {}
-  ): Promise<PrebuiltVoiceInfo[]> {
+  public async listPrebuiltVoices(options: VoiceQuery = {}): Promise<PrebuiltVoiceInfo[]> {
     const client = new GoogleGenAI({
       apiKey: this.config.geminiApiKey,
       httpOptions: { apiVersion: 'v1beta' },
@@ -151,15 +176,25 @@ export class GeminiLiveClient {
         type: ['prebuilt'],
         page_size: 200,
         ...(options.languageCode ? { language_code: [options.languageCode] } : {}),
+        ...(options.gender?.length ? { gender: options.gender } : {}),
+        ...(options.persona?.length ? { persona: options.persona } : {}),
+        ...(options.pitch?.length ? { pitch: options.pitch } : {}),
+        ...(options.accent?.length ? { accent: options.accent } : {}),
+        ...(options.search ? { search: options.search } : {}),
         ...(pageToken ? { page_token: pageToken } : {}),
       });
 
       for (const voice of page?.voices ?? []) {
         if (options.warmFemaleOnly) {
-          const serialized = JSON.stringify(voice).toLowerCase();
-          const isFemale = /\bfemale\b|\bfeminine\b/.test(serialized);
-          const isWarmStyle = ['warm', 'soft', 'gentle', 'affectionate', 'intimate', 'calm'].some(
-            (tag) => serialized.includes(tag)
+          // Solo campos descriptivos: serializar la voz entera incluiría el audio en base64 y daría
+          // coincidencias casuales con "soft" o "calm".
+          const text = [voice.gender, voice.persona, voice.description, voice.context]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          const isFemale = /\bfemale\b|\bfeminine\b/.test(text);
+          const isWarmStyle = ['warm', 'soft', 'gentle', 'affectionate', 'intimate', 'calm'].some((tag) =>
+            text.includes(tag)
           );
           if (!isFemale || !isWarmStyle) continue;
         }
@@ -170,7 +205,14 @@ export class GeminiLiveClient {
           gender: voice.gender,
           accent: voice.accent,
           languageCode: voice.language_code,
+          regionCode: voice.region_code,
           description: voice.description,
+          persona: voice.persona,
+          pitch: voice.pitch,
+          context: voice.context,
+          sampleAudio: voice.sample_audio?.data
+            ? { data: voice.sample_audio.data, mimeType: voice.sample_audio.mime_type }
+            : undefined,
         });
       }
       pageToken = page?.next_page_token || undefined;
@@ -257,7 +299,11 @@ export class GeminiLiveClient {
       return;
     }
     this.reconnectAttempts++;
-    const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 10000);
+    // Primer reintento rápido; luego backoff exponencial (1 s, 2 s, 4 s... hasta 10 s)
+    const delay =
+      this.reconnectAttempts === 1
+        ? 250
+        : Math.min(1000 * Math.pow(2, this.reconnectAttempts - 2), 10000);
     logger.info(
       'WEBSOCKET',
       `Reintentando reconexión en ${delay}ms (Intento ${this.reconnectAttempts}/${this.maxReconnectAttempts})...`
@@ -364,7 +410,7 @@ export class GeminiLiveClient {
 
     if (profile.supportsProactiveVideo && this.config.proactiveVideo) {
       liveConfig.proactivity = { proactiveVideo: true };
-    } else if (profile.supportsProactiveAudioConfig) {
+    } else if (profile.supportsProactiveAudioConfig && this.config.proactiveAudio) {
       liveConfig.proactivity = { proactiveAudio: true };
     }
 
@@ -376,7 +422,24 @@ export class GeminiLiveClient {
   }
 
   private buildEffectiveSystemPrompt(): string {
-    return buildCristiSystemPrompt(this.config.userName);
+    const base = buildCristiSystemPrompt(this.config.userName);
+    // Memoria solo en sesiones NUEVAS que siguen a otra anterior (renovación o cierre anómalo); al reanudar
+    // con handle el servidor ya conserva el contexto.
+    if (this.hasConnectedOnce && !this.resumptionHandle && this.memory) {
+      const block = this.memory.buildBlock();
+      if (block) return `${base}\n\n${block}`;
+    }
+    return base;
+  }
+
+  /** Memoria de conversación para continuar tras una sesión nueva. */
+  public setMemory(memory: ConversationMemory): void {
+    this.memory = memory;
+  }
+
+  /** Devuelve true cuando nadie está hablando: sirve para cortar la conexión en un momento discreto. */
+  public setIdleProbe(probe: () => boolean): void {
+    this.idleProbe = probe;
   }
 
   public async connect(): Promise<void> {
@@ -389,6 +452,8 @@ export class GeminiLiveClient {
     }
 
     const liveConfig = this.buildLiveConfig();
+    const resumed = Boolean(liveConfig.sessionResumption?.handle);
+    const memoryInjected = !resumed && this.hasConnectedOnce && Boolean(this.memory?.buildBlock());
 
     logger.info('WEBSOCKET', 'Conectando con Gemini Live API...', {
       model: this.profile.modelId,
@@ -400,7 +465,8 @@ export class GeminiLiveClient {
         this.profile.supportsThinkingBudget
           ? (this.config.thinkingBudget ?? this.profile.defaultThinkingBudget ?? 'default')
           : undefined,
-      resuming: Boolean(this.resumptionHandle),
+      resuming: resumed,
+      memoryInjected,
     });
 
     let socketOpened = false;
@@ -436,6 +502,9 @@ export class GeminiLiveClient {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onclose: (e: any) => {
             this.stopKeepaliveTimer();
+            this.clearGoAwayTimer();
+            const planned = this.plannedClose;
+            this.plannedClose = false;
             const wasConnected = established;
             this.isConnectedState = false;
             this.session = null;
@@ -455,7 +524,9 @@ export class GeminiLiveClient {
               // Tras un rechazo del servidor el handle queda sospechoso: en los logs el 76% de las
               // reconexiones con handle tras un 1007 volvían a fallar. Se parte de sesión nueva
               // (Cristi pierde el contexto de esa conversación).
-              if (GeminiLiveClient.SERVER_REJECT_CODES.has(code) && this.resumptionHandle) {
+              // Solo en sesiones ya establecidas: si falla el arranque, la escalera de connect() descarta el
+              // handle como primer paso y luego, si hace falta, las pistas de idioma (un paso por fallo).
+              if (wasConnected && GeminiLiveClient.SERVER_REJECT_CODES.has(code) && this.resumptionHandle) {
                 this.resumptionHandle = null;
                 logger.warn(
                   'WEBSOCKET',
@@ -470,6 +541,13 @@ export class GeminiLiveClient {
             // reintento (escalera de recuperación). Aquí solo se reintenta una sesión ya establecida.
             if (!wasConnected) return;
             this.isConnecting = false;
+
+            // Cierre planificado por nosotros (GoAway / renovación): reconectar al instante, sin backoff
+            if (planned && this.shouldReconnect) {
+              this.reconnectAttempts = 0;
+              this.scheduleReconnect(50);
+              return;
+            }
             this.scheduleBackoffReconnect();
           },
         },
@@ -483,8 +561,12 @@ export class GeminiLiveClient {
       this.reconnectAttempts = 0;
       this.lastClientActivityAt = Date.now();
       this.startKeepaliveTimer();
+      if (!resumed) {
+        this.sessionStartedAt = Date.now();
+      }
 
       logger.info('WEBSOCKET', 'Sesión Gemini Live lista (setupComplete confirmado).', {
+        fresh: !resumed,
         model: this.profile.modelId,
         apiVersion: this.activeApiVersion,
         socketOpened,
@@ -519,6 +601,75 @@ export class GeminiLiveClient {
 
       logger.error('WEBSOCKET', 'Fallo inicial al abrir sesión Live', parsedError);
       throw parsedError;
+    }
+  }
+
+  /** Estado de actividad para decidir cuándo es seguro cortar la conexión. */
+  public isBusy(): boolean {
+    return this.pendingToolCalls > 0;
+  }
+
+  private parseDurationMs(value: unknown): number {
+    const fallback = 50_000;
+    if (typeof value === 'number') return value > 0 ? value * 1000 : fallback;
+    if (typeof value === 'string') {
+      const n = parseFloat(value);
+      return Number.isFinite(n) && n > 0 ? n * 1000 : fallback;
+    }
+    if (value && typeof value === 'object') {
+      const n = Number((value as { seconds?: number | string }).seconds);
+      return Number.isFinite(n) && n > 0 ? n * 1000 : fallback;
+    }
+    return fallback;
+  }
+
+  /**
+   * GoAway: el servidor cerrará la conexión en ~50 s. En lugar de cortar a los 500 ms (aunque Cristi esté
+   * hablando), se espera a un momento de silencio dentro de ese margen. Si la sesión ya es antigua, la nueva
+   * conexión será una sesión fresca con memoria: el rendimiento del modelo se degrada a lo largo de sesiones
+   * largas (contexto saturado por el video, compresiones y reanudaciones sucesivas).
+   */
+  private handleGoAway(timeLeft: unknown): void {
+    const leftMs = this.parseDurationMs(timeLeft);
+    logger.warn(
+      'WEBSOCKET',
+      `GoAway recibido del servidor (cierre en ${Math.round(leftMs / 1000)}s); esperando un momento de silencio para reconectar.`
+    );
+    if (this.goAwayTimer || this.isConnecting) return;
+
+    const refreshMs = this.config.sessionRefreshMinutes * 60_000;
+    const ageMs = Date.now() - this.sessionStartedAt;
+    if (refreshMs > 0 && this.sessionStartedAt > 0 && ageMs >= refreshMs && this.resumptionHandle) {
+      this.resumptionHandle = null;
+      logger.warn(
+        'WEBSOCKET',
+        `Renovación programada tras ${Math.round(ageMs / 60000)} min de sesión: la próxima conexión será una sesión nueva con memoria.`
+      );
+    }
+
+    const deadline = Date.now() + Math.max(2_000, leftMs - 8_000);
+    const tick = (): void => {
+      this.goAwayTimer = null;
+      if (!this.shouldReconnect || !this.isConnectedState) return;
+      const idle = !this.isBusy() && (this.idleProbe ? this.idleProbe() : true);
+      if (idle || Date.now() >= deadline) {
+        logger.info(
+          'WEBSOCKET',
+          idle ? 'Silencio detectado: reconectando.' : 'Margen del GoAway agotado: reconectando.'
+        );
+        this.plannedClose = true;
+        this.session?.close();
+        return;
+      }
+      this.goAwayTimer = setTimeout(tick, 250);
+    };
+    this.goAwayTimer = setTimeout(tick, 300);
+  }
+
+  private clearGoAwayTimer(): void {
+    if (this.goAwayTimer) {
+      clearTimeout(this.goAwayTimer);
+      this.goAwayTimer = null;
     }
   }
 
@@ -567,16 +718,7 @@ export class GeminiLiveClient {
 
     const goAway = msg.goAway || msg.go_away;
     if (goAway) {
-      const left = goAway.timeLeft || goAway.time_left || 'pronto';
-      logger.warn('WEBSOCKET', `GoAway recibido del servidor (cierre en ${left}); preparando reconexión fluida.`);
-      if (this.resumptionHandle && !this.isConnecting) {
-        // Reconnect cleanly after brief pause if session resumption is ready
-        setTimeout(() => {
-          if (this.shouldReconnect && this.isConnectedState) {
-            this.session?.close();
-          }
-        }, 500);
-      }
+      this.handleGoAway(goAway.timeLeft || goAway.time_left);
     }
 
     const content = msg.serverContent || msg.server_content;
@@ -656,7 +798,13 @@ export class GeminiLiveClient {
     this.callbacks.onToolExecuting?.(name, args);
 
     const startTime = Date.now();
-    const outcome = await this.toolExecutor.execute(name, args);
+    this.pendingToolCalls++;
+    let outcome: Awaited<ReturnType<ToolExecutor['execute']>>;
+    try {
+      outcome = await this.toolExecutor.execute(name, args);
+    } finally {
+      this.pendingToolCalls = Math.max(0, this.pendingToolCalls - 1);
+    }
     const durationMs = Date.now() - startTime;
 
     logger.info('TOOL', `Herramienta ${name} finalizada en ${durationMs}ms`, {
@@ -800,6 +948,7 @@ export class GeminiLiveClient {
   public disconnect(): void {
     this.shouldReconnect = false;
     this.stopKeepaliveTimer();
+    this.clearGoAwayTimer();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

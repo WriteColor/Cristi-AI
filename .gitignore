@@ -6,3 +6,4 @@ native-rust/target/
 logs/
 *.log
 *.patch
+voice-samples/

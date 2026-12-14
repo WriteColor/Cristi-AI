@@ -5,34 +5,42 @@ import { NativeBridge, NoiseSuppressionMode } from './native/NativeBridge.js';
 import { resolveEffectiveAudio } from './audio/audioProfiles.js';
 import { EchoSuppressionGate } from './audio/EchoSuppressionGate.js';
 import { RecognitionStats } from './audio/RecognitionStats.js';
+import { ConversationMemory } from './gemini/ConversationMemory.js';
 import { GeminiLiveClient } from './gemini/GeminiLiveClient.js';
+import { VideoPacer } from './gemini/VideoPacer.js';
+import { formatFacets, formatVoiceLine, parseVoiceFlags, saveVoiceSamples } from './gemini/voiceReport.js';
 import { logger } from './logging/Logger.js';
 
-/** `pnpm dev --list-voices [--warm] [--lang=es-US]`: imprime el catálogo de voces preestablecidas y termina. */
+/**
+ * `pnpm dev --list-voices [--warm] [--gender=female] [--persona="Warm, Friendly"] [--lang=es-US]
+ *  [--pitch=medium] [--search=texto] [--limit=60] [--samples]`: imprime el catálogo de voces y termina.
+ */
 async function listVoicesAndExit(): Promise<void> {
   const config = loadConfig();
   if (!config.geminiApiKey) {
     console.error('Falta GEMINI_API_KEY en el entorno o en .env.');
     process.exit(1);
   }
-  const langArg = process.argv.find((a) => a.startsWith('--lang='));
-  const warm = process.argv.includes('--warm');
+  const { query, limit, samples } = parseVoiceFlags(process.argv.slice(2));
   try {
-    const voices = await new GeminiLiveClient(config).listPrebuiltVoices({
-      warmFemaleOnly: warm,
-      languageCode: langArg?.slice('--lang='.length),
-    });
-    for (const v of voices) {
-      // El nombre visible se repite ("Tutor 1" en varios idiomas); el id es el identificador único.
-      const id = v.id ?? v.key ?? v.displayName ?? '?';
-      const meta = [v.displayName && v.displayName !== id ? v.displayName : '', v.gender, v.accent, v.languageCode]
-        .filter(Boolean)
-        .join(' | ');
-      console.log(`${id}  [${meta}]${v.description ? `  ${v.description}` : ''}`);
+    const voices = await new GeminiLiveClient(config).listPrebuiltVoices(query);
+    const shown = limit > 0 ? voices.slice(0, limit) : voices;
+    for (const v of shown) console.log(formatVoiceLine(v));
+
+    console.error(`\n${voices.length} voces${query.warmFemaleOnly ? ' (femeninas y cálidas/suaves)' : ''}. Etiquetas disponibles para filtrar:`);
+    console.error(formatFacets(voices));
+    if (voices.length > shown.length) {
+      console.error(`Se muestran ${shown.length}; usa --limit=0 para verlas todas o añade filtros.`);
     }
-    console.error(
-      `\n${voices.length} voces${warm ? ' (femeninas y cálidas/suaves)' : ''}. Usa CRISTI_VOICE=<id> en .env.`
-    );
+    if (samples) {
+      const result = saveVoiceSamples(shown, 'voice-samples');
+      console.error(
+        result.saved > 0
+          ? `Muestras de audio guardadas en voice-samples/ (${result.saved}).`
+          : 'La API no devolvió muestras de audio para estas voces; para oírlas pon CRISTI_VOICE=<id> y reinicia.'
+      );
+    }
+    console.error('Para usar una voz: CRISTI_VOICE=<id> en .env.');
     process.exit(0);
   } catch (err) {
     console.error('No se pudo listar las voces:', err instanceof Error ? err.message : err);
@@ -104,22 +112,26 @@ async function main(): Promise<void> {
     bargeInThresholdRms: audio.gate.bargeInThresholdRms,
     hangoverMs: audio.gate.hangoverMs,
     preRollMs: audio.gate.preRollMs,
+    minSpeechMs: audio.gate.minSpeechMs,
   });
   const recognition = new RecognitionStats(config.model, () => echoGate.getStats());
   recognition.startPeriodic();
   const nativeBridge = new NativeBridge();
 
-  // Con auriculares no hay camino acústico altavoz -> micrófono: la compuerta solo podría dañar la voz.
+  const memory = new ConversationMemory(config.userName);
+  const videoPacer = new VideoPacer({
+    activeIntervalMs: Math.round(1000 / Math.max(config.screenStreamFps, 1)),
+    // Con Proactive Video el modelo necesita ver los cambios de escena: ritmo constante
+    idleIntervalMs: config.proactiveVideo ? 0 : config.videoIdleIntervalMs,
+  });
+  let lastUserSpeechAt = 0;
+  const USER_SPEECH_MIN_RMS = 450;
+
+  // Con auriculares no hay eco acústico, pero la compuerta sigue siendo útil: filtra golpes, tos y ruido
+  // para que no interrumpan a Cristi a mitad de frase. Solo se informa; CRISTI_ECHO_GATE=passthrough la anula.
   nativeBridge.setOnRenderDevice((deviceName) => {
-    const isHeadphones = /auricular|headphone|headset|earbud|earphone|airpods|buds|\bcascos?\b|in-ear/i.test(
-      deviceName
-    );
-    if (isHeadphones && !audio.echoGateForced && echoGate.getMode() !== 'passthrough') {
-      echoGate.setMode('passthrough');
-      logger.info(
-        'AUDIO',
-        `Auriculares detectados (${deviceName}): compuerta anti-eco en passthrough (no hay eco acústico). Fíjalo con CRISTI_ECHO_GATE para desactivar la autodetección.`
-      );
+    if (/auricular|headphone|headset|earbud|earphone|airpods|buds|\bcascos?\b|in-ear/i.test(deviceName)) {
+      logger.info('AUDIO', `Salida por auriculares (${deviceName}): sin eco acústico; la compuerta solo filtra ruido.`);
     }
   });
 
@@ -147,16 +159,20 @@ async function main(): Promise<void> {
     },
     onModelAudio: (chunk: Buffer) => {
       echoGate.onModelAudioReceived(chunk.length);
+      recognition.recordModelResponseStart();
+      videoPacer.noteActivity();
       ui.updateState({ modelSpeaking: true });
       nativeBridge.sendAudioChunk(chunk);
     },
     onUserTranscript: (text: string) => {
       logger.info('AUDIO', `Transcripción usuario: "${text}"`);
       recognition.recordUserTranscript(text);
+      memory.addUserText(text);
       ui.printUserTranscript(text);
     },
     onCristiTranscript: (text: string) => {
       logger.info('AUDIO', `Transcripción Cristi: "${text}"`);
+      memory.addModelText(text);
       ui.printCristiTranscript(text);
     },
     onInterrupted: () => {
@@ -223,15 +239,24 @@ async function main(): Promise<void> {
     },
   });
 
-  // Stream continuous video frames (Screen or Camera) to Gemini Live
+  geminiClient.setMemory(memory);
+  // Momento "silencioso" para reconectar tras un GoAway: ni Cristi ni tú hablando
+  geminiClient.setIdleProbe(() => !echoGate.isSpeaking() && Date.now() - lastUserSpeechAt > 2500);
+
+  // Stream video frames (Screen or Camera) to Gemini Live, con ritmo adaptativo para no saturar el contexto
   nativeBridge.setOnVideoFrame((base64Jpeg) => {
-    if (nativeBridge.getVideoSource() !== 'off') {
+    if (nativeBridge.getVideoSource() !== 'off' && videoPacer.shouldSend()) {
       geminiClient.sendVideoFrame(base64Jpeg);
     }
   });
 
   // Connect clean WASAPI+AGC+AEC3+RNNoise mic stream through adaptive barge-in gate
   nativeBridge.setOnMicAudio((pcm16Chunk: Buffer) => {
+    const rms = echoGate.calculateRms(pcm16Chunk);
+    if (rms > Math.max(USER_SPEECH_MIN_RMS, echoGate.getAmbientFloorRms() * 3)) {
+      lastUserSpeechAt = Date.now();
+      videoPacer.noteActivity();
+    }
     for (const chunk of echoGate.process(pcm16Chunk)) {
       geminiClient.sendAudioChunk(chunk);
     }

@@ -35,6 +35,8 @@ export interface AudioProfile {
     hangoverMs: number;
     /** Audio retenido antes de abrir la compuerta, que se envía al abrirla */
     preRollMs: number;
+    /** Voz sostenida necesaria para abrirla (filtra golpes y chasquidos que cortarían a Cristi) */
+    minSpeechMs: number;
     /** RMS mínimo (int16) para considerar que el usuario habla por encima del modelo */
     bargeInThresholdRms: number;
   };
@@ -44,7 +46,12 @@ export interface AudioProfile {
   notes: string;
 }
 
-const BASE_GATE = { hangoverMs: 400, preRollMs: 200, bargeInThresholdRms: 600 } as const;
+const BASE_GATE = {
+  hangoverMs: 400,
+  preRollMs: 280,
+  minSpeechMs: 120,
+  bargeInThresholdRms: 600,
+} as const;
 
 const PROFILE_GEMINI_3_8: AudioProfile = {
   id: 'gemini-3.8-live',
@@ -61,7 +68,7 @@ const PROFILE_GEMINI_3_8: AudioProfile = {
 const PROFILE_GEMINI_4: AudioProfile = {
   id: 'gemini-4-live',
   label: 'Gemini 4 Live',
-  vad: { start: 'high', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 750 },
+  vad: { start: 'high', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 600 },
   nsMode: 'balanced',
   echoGate: 'adaptive',
   gate: { ...BASE_GATE },
@@ -73,7 +80,7 @@ const PROFILE_GEMINI_4: AudioProfile = {
 const PROFILE_GEMINI_2_5_NATIVE: AudioProfile = {
   id: 'gemini-2.5-flash-native-audio',
   label: 'Gemini 2.5 Flash Native Audio',
-  vad: { start: 'high', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 800 },
+  vad: { start: 'high', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 550 },
   nsMode: 'off',
   echoGate: 'adaptive',
   gate: { ...BASE_GATE, preRollMs: 300 },

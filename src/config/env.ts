@@ -38,6 +38,12 @@ export interface AppConfig {
   /** Vocabulario propio que sesga el reconocimiento (nombres, términos técnicos). */
   customVocabulary: string[];
   screenStreamFps: number;
+  /** Minutos tras los que, en el siguiente GoAway, se abre una sesión nueva (con memoria) en vez de reanudar. 0 = nunca. */
+  sessionRefreshMinutes: number;
+  /** Intervalo de video en reposo (ms). 0 = ritmo constante. */
+  videoIdleIntervalMs: number;
+  /** Solo 2.5: deja que el modelo decida no responder a audio que no va dirigido a él */
+  proactiveAudio: boolean;
   screenStreamEnabled: boolean;
   defaultShell: 'powershell' | 'cmd' | 'bash';
   userName: string;
@@ -132,6 +138,9 @@ export function loadConfig(): AppConfig {
     .filter(Boolean);
 
   const screenStreamFps = parseIntOr(process.env.SCREEN_STREAM_FPS, 1);
+  const sessionRefreshMinutes = Math.max(0, parseIntOr(process.env.CRISTI_SESSION_REFRESH_MIN, 20));
+  const videoIdleIntervalMs = Math.max(0, parseIntOr(process.env.CRISTI_VIDEO_IDLE_INTERVAL_MS, 4000));
+  const proactiveAudio = parseBool(process.env.CRISTI_PROACTIVE_AUDIO, true);
   const screenStreamEnabled = parseBool(process.env.SCREEN_STREAM_ENABLED, true);
   const defaultShell =
     (process.env.DEFAULT_SHELL as 'powershell' | 'cmd' | 'bash') || 'powershell';
@@ -159,6 +168,9 @@ export function loadConfig(): AppConfig {
     inputLanguageCodes,
     customVocabulary,
     screenStreamFps,
+    sessionRefreshMinutes,
+    videoIdleIntervalMs,
+    proactiveAudio,
     screenStreamEnabled,
     defaultShell,
     userName,
