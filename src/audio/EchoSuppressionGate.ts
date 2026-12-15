@@ -55,6 +55,10 @@ export class EchoSuppressionGate {
   private aboveMs = 0;
   private lastAboveAt = 0;
   private openUntil = 0;
+  private lastLocalVoiceAt = 0;
+  private lastVadProb = 0;
+  private lastVadSpeechAt = 0;
+  private lastPeakRms = 0;
   private preRoll: Buffer[] = [];
   private preRollBufferedMs = 0;
   private stats: EchoGateStats = { passed: 0, silenced: 0, bargeIns: 0 };
@@ -119,9 +123,10 @@ export class EchoSuppressionGate {
     const durationMs = (chunkLengthBytes / 48000) * 1000;
     const now = Date.now();
 
+    // Acumular duración real encolada (sin recortar a 1.6s respuestas largas); AUDIO_DRAINED limpia al vaciarse WASAPI
     this.playbackEndTime = Math.min(
       Math.max(now, this.playbackEndTime) + durationMs,
-      now + 1600
+      now + 60_000
     );
   }
 
@@ -132,9 +137,13 @@ export class EchoSuppressionGate {
   }
 
   public onModelTurnComplete(): void {
-    this.isModelSpeaking = false;
-    this.playbackEndTime = 0;
-    this.resetGate();
+    // El servidor envía PCM más rápido que tiempo real: WASAPI puede seguir reproduciendo varios segundos.
+    // Solo marcar fin si el tiempo estimado ya expiró; en caso contrario esperar a AUDIO_DRAINED.
+    if (Date.now() >= this.playbackEndTime) {
+      this.isModelSpeaking = false;
+      this.playbackEndTime = 0;
+      this.resetGate();
+    }
   }
 
   public onInterrupted(): void {
@@ -142,6 +151,69 @@ export class EchoSuppressionGate {
     this.playbackEndTime = 0;
     this.resetGate();
     logger.info('AUDIO', 'Interrupción (barge-in) confirmada: compuerta liberada.');
+  }
+
+  public updateLocalVad(vadProb: number, rmsHint: number = 0, now: number = Date.now()): void {
+    this.lastVadProb = vadProb;
+    if (rmsHint > this.lastPeakRms || now - this.lastVadSpeechAt > 500) {
+      this.lastPeakRms = rmsHint;
+    }
+    if (vadProb >= 0.5) {
+      this.lastVadSpeechAt = now;
+    }
+  }
+
+  public getEffectiveThreshold(): number {
+    return Math.round(this.getThreshold());
+  }
+
+  /**
+   * Valida si hubo voz humana local real por encima del umbral en la ventana reciente
+   * para distinguir un barge-in real de falsos `interrupted: true` por ruido/respiración.
+   */
+  public hasRecentLocalVoice(
+    windowMs: number = 1500,
+    now: number = Date.now()
+  ): { confirmed: boolean; reason: string; vadProb: number; threshold: number } {
+    const threshold = this.getEffectiveThreshold();
+    if (this.lastLocalVoiceAt > 0 && now - this.lastLocalVoiceAt <= windowMs) {
+      return {
+        confirmed: true,
+        reason: `barge-in/voz sostenida (hace ${now - this.lastLocalVoiceAt}ms, rms>${threshold})`,
+        vadProb: this.lastVadProb,
+        threshold,
+      };
+    }
+    if (
+      this.aboveMs >= 40 &&
+      now - this.lastAboveAt <= 250 &&
+      this.lastVadProb >= 0.55
+    ) {
+      return {
+        confirmed: true,
+        reason: `voz iniciando con VAD local (${Math.round(this.aboveMs)}ms, vad=${this.lastVadProb.toFixed(2)})`,
+        vadProb: this.lastVadProb,
+        threshold,
+      };
+    }
+    if (
+      this.lastVadSpeechAt > 0 &&
+      now - this.lastVadSpeechAt <= windowMs &&
+      this.lastPeakRms > threshold
+    ) {
+      return {
+        confirmed: true,
+        reason: `VAD local + RMS (${Math.round(this.lastPeakRms)} > ${threshold}, vad=${this.lastVadProb.toFixed(2)})`,
+        vadProb: this.lastVadProb,
+        threshold,
+      };
+    }
+    return {
+      confirmed: false,
+      reason: `sin voz local sobre ${threshold} RMS (vad=${this.lastVadProb.toFixed(2)})`,
+      vadProb: this.lastVadProb,
+      threshold,
+    };
   }
 
   /**
@@ -157,28 +229,56 @@ export class EchoSuppressionGate {
       this.playbackEndTime = 0;
     }
 
+    const threshold = this.getThreshold();
+    const chunkMs = pcm16Chunk.length / BYTES_PER_MS;
+
     if (!this.isModelSpeaking) {
       // Aprende el ruido ambiente de la sala mientras el modelo calla
       if (rms < this.ambientFloorRms * 1.8) {
         this.ambientFloorRms = 0.92 * this.ambientFloorRms + 0.08 * Math.max(40, rms);
       }
-      this.resetGate();
+      if (rms > threshold) {
+        if (now - this.lastAboveAt > this.GAP_RESET_MS) this.aboveMs = 0;
+        this.lastAboveAt = now;
+        this.aboveMs += chunkMs;
+        if (this.aboveMs >= this.minSpeechMs) {
+          this.lastLocalVoiceAt = now;
+        }
+      } else if (now - this.lastAboveAt > this.GAP_RESET_MS) {
+        this.aboveMs = 0;
+      }
+      this.openUntil = 0;
+      this.preRoll = [];
+      this.preRollBufferedMs = 0;
       this.stats.passed++;
       return [pcm16Chunk];
     }
 
     if (this.mode === 'passthrough') {
+      if (rms > threshold) {
+        if (now - this.lastAboveAt > this.GAP_RESET_MS) this.aboveMs = 0;
+        this.lastAboveAt = now;
+        this.aboveMs += chunkMs;
+        if (this.aboveMs >= this.minSpeechMs) {
+          if (now - this.openUntil > this.hangoverMs) {
+            this.stats.bargeIns++;
+          }
+          this.openUntil = now + this.hangoverMs;
+          this.lastLocalVoiceAt = now;
+        }
+      } else if (now - this.lastAboveAt > this.GAP_RESET_MS) {
+        this.aboveMs = 0;
+      }
       this.stats.passed++;
       return [pcm16Chunk];
     }
 
-    const threshold = this.getThreshold();
-    const chunkMs = pcm16Chunk.length / BYTES_PER_MS;
     const isOpen = now < this.openUntil;
 
     if (rms > threshold) {
       if (isOpen) {
         this.openUntil = now + this.hangoverMs;
+        this.lastLocalVoiceAt = now;
         this.stats.passed++;
         return [pcm16Chunk];
       }
@@ -192,6 +292,7 @@ export class EchoSuppressionGate {
       if (this.aboveMs >= this.minSpeechMs) {
         this.aboveMs = 0;
         this.openUntil = now + this.hangoverMs;
+        this.lastLocalVoiceAt = now;
         this.stats.passed++;
         this.stats.bargeIns++;
         const flushed = this.preRoll;

@@ -160,11 +160,37 @@ async function runSession(ui: TerminalUI, isRestart: boolean): Promise<SessionOu
   const MIC_BURST_GAP_MS = 160;
   const MIC_ACTIVITY_MIN_MS = 220;
   const SUSTAINED_SPEECH_MS = 650;
+  const INTERRUPT_VERIFY_MS = 280;
+  let pendingInterruptTimer: NodeJS.Timeout | null = null;
+
+  function clearPendingInterrupt(): void {
+    if (pendingInterruptTimer) {
+      clearTimeout(pendingInterruptTimer);
+      pendingInterruptTimer = null;
+    }
+  }
+
+  function executeConfirmedInterrupt(reason: string): void {
+    clearPendingInterrupt();
+    const pendingAudio = nativeBridge.getPendingAudioInfo();
+    nativeBridge.flushPlayback();
+    echoGate.onInterrupted();
+    recognition.recordInterruption();
+    ui.updateState({ modelSpeaking: false });
+    logger.info(
+      'AUDIO',
+      `Interrupción confirmada (${reason}; cola WASAPI=${pendingAudio.pendingBytes}B / ~${pendingAudio.pendingMs}ms): reproducción cancelada.`
+    );
+  }
 
   nativeBridge.setOnRenderDevice((deviceName) => {
     if (/auricular|headphone|headset|earbud|earphone|airpods|buds|\bcascos?\b|in-ear/i.test(deviceName)) {
       logger.info('AUDIO', `Salida por auriculares (${deviceName}): sin eco acústico; la compuerta solo filtra ruido.`);
     }
+  });
+
+  nativeBridge.setOnMicVad((vadProb, rms) => {
+    echoGate.updateLocalVad(vadProb, rms);
   });
 
   nativeBridge.setOnDrained(() => {
@@ -220,13 +246,60 @@ async function runSession(ui: TerminalUI, isRestart: boolean): Promise<SessionOu
       ui.printCristiTranscript(text);
     },
     onInterrupted: () => {
-      nativeBridge.flushPlayback();
-      echoGate.onInterrupted();
-      recognition.recordInterruption();
-      ui.updateState({ modelSpeaking: false });
-      logger.info('AUDIO', 'Interrupción detectada: reproducción cancelada inmediatamente.');
+      const pendingAudio = nativeBridge.getPendingAudioInfo();
+      const hasAudioInQueue = pendingAudio.isPlaying || echoGate.isSpeaking();
+
+      if (!hasAudioInQueue) {
+        clearPendingInterrupt();
+        echoGate.onInterrupted();
+        recognition.recordInterruption();
+        ui.updateState({ modelSpeaking: false });
+        logger.info('AUDIO', 'Interrupción recibida sin audio en cola WASAPI (0B pendientes).');
+        return;
+      }
+
+      if (nativeBridge.isMuted()) {
+        logger.warn(
+          'AUDIO',
+          `Falsa interrupción remota ignorada (micrófono muteado; ${pendingAudio.pendingBytes}B / ~${pendingAudio.pendingMs}ms preservados en WASAPI).`
+        );
+        return;
+      }
+
+      const localCheck = echoGate.hasRecentLocalVoice(1500);
+      if (localCheck.confirmed) {
+        executeConfirmedInterrupt(localCheck.reason);
+        return;
+      }
+
+      if (pendingInterruptTimer) return;
+
+      logger.info(
+        'AUDIO',
+        `interrupted:true sin voz local confirmada (${localCheck.reason}; cola WASAPI=${pendingAudio.pendingBytes}B / ~${pendingAudio.pendingMs}ms); verificando en ${INTERRUPT_VERIFY_MS}ms...`
+      );
+      pendingInterruptTimer = setTimeout(() => {
+        pendingInterruptTimer = null;
+        const recheck = echoGate.hasRecentLocalVoice(1800);
+        if (recheck.confirmed) {
+          executeConfirmedInterrupt(recheck.reason);
+          return;
+        }
+        const nowPending = nativeBridge.getPendingAudioInfo();
+        logger.warn(
+          'AUDIO',
+          `Falsa interrupción remota bloqueada tras validación (${recheck.reason}; ${nowPending.pendingBytes}B / ~${nowPending.pendingMs}ms preservados en WASAPI).`
+        );
+      }, INTERRUPT_VERIFY_MS);
     },
     onTurnComplete: () => {
+      const pendingAudio = nativeBridge.getPendingAudioInfo();
+      if (pendingAudio.pendingBytes > 0) {
+        logger.debug(
+          'AUDIO',
+          `turnComplete recibido con ${pendingAudio.pendingBytes}B (~${pendingAudio.pendingMs}ms) aún drenando en WASAPI.`
+        );
+      }
       echoGate.onModelTurnComplete();
     },
     onToolExecuting: (toolName: string, args: Record<string, unknown>) => {
@@ -278,8 +351,20 @@ async function runSession(ui: TerminalUI, isRestart: boolean): Promise<SessionOu
       recognition.recordAbnormalClose(code);
     },
     onClose: (code: number, reason: string) => {
-      ui.updateState({ connected: false, modelSpeaking: false });
+      clearPendingInterrupt();
+      const pendingAudio = nativeBridge.getPendingAudioInfo();
+      // No purgar WASAPI al cerrarse el socket (p. ej. 1011): dejar que termine de reproducir el audio ya recibido
+      ui.updateState({
+        connected: false,
+        modelSpeaking: pendingAudio.isPlaying,
+      });
       initiatives.noteConnectionClosed(code);
+      if (pendingAudio.pendingBytes > 0) {
+        logger.warn(
+          'AUDIO',
+          `Cierre WebSocket (${code}) con ${pendingAudio.pendingBytes}B (~${pendingAudio.pendingMs}ms) pendientes en cola WASAPI: se preserva la reproducción hasta drenado.`
+        );
+      }
       logger.warn('WEBSOCKET', `Conexión cerrada (${code}): ${reason || 'Desconectado'}`);
     },
   });
@@ -340,6 +425,9 @@ async function runSession(ui: TerminalUI, isRestart: boolean): Promise<SessionOu
     }
     for (const chunk of echoGate.process(pcm16Chunk)) {
       geminiClient.sendAudioChunk(chunk);
+    }
+    if (pendingInterruptTimer && echoGate.hasRecentLocalVoice(1500).confirmed) {
+      executeConfirmedInterrupt(echoGate.hasRecentLocalVoice(1500).reason);
     }
   });
 
@@ -458,6 +546,7 @@ async function runSession(ui: TerminalUI, isRestart: boolean): Promise<SessionOu
   let isEnding = false;
 
   async function cleanupSession(summaryReason: string): Promise<void> {
+    clearPendingInterrupt();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     initiatives.stop();
@@ -488,6 +577,7 @@ async function runSession(ui: TerminalUI, isRestart: boolean): Promise<SessionOu
     if (isEnding) return;
     isEnding = true;
     logger.system('Iniciando procedimiento de apagado limpio...');
+    clearPendingInterrupt();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     initiatives.stop();

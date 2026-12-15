@@ -80,13 +80,13 @@ const PROFILE_GEMINI_4: AudioProfile = {
 const PROFILE_GEMINI_2_5_NATIVE: AudioProfile = {
   id: 'gemini-2.5-flash-native-audio',
   label: 'Gemini 2.5 Flash Native Audio',
-  vad: { start: 'high', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 550 },
+  vad: { start: 'low', end: 'low', prefixPaddingMs: 300, silenceDurationMs: 900 },
   nsMode: 'off',
   echoGate: 'adaptive',
   gate: { ...BASE_GATE, preRollMs: 300 },
   transcriptionHints: true,
   notes:
-    'Log 12-12 (6 h): el micrófono llega bajo (pico ~1000-2000/32768) y el 98% de la telemetría estuvo con ruido local en off (elegido por el usuario con la tecla n). Inicio de voz high como ya usaba; 300 ms de relleno previo. Transcribe en trozos de sub-palabra, por eso las métricas se agrupan en frases. Pistas es-US + en-US porque el usuario habla ambos idiomas.',
+    'Log 12-12/12-14: micrófono bajo con nsMode=off (tecla n); vad.start=low y silenceDurationMs=900 evitan falsos barge-in por respiraciones/ruido ambiente o pausas cortas al pensar.',
 };
 
 const PROFILE_GEMINI_3_1: AudioProfile = {

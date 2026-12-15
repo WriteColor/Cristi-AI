@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use wasapi::{
     initialize_mta, DeviceEnumerator, Direction, Role, SampleType, StreamMode, WaveFormat,
 };
 
-use crate::protocol::{StdoutWriter, OUT_MIC_CHUNK};
+use crate::protocol::{StdoutWriter, OUT_MIC_CHUNK, OUT_MIC_VAD};
 
 pub enum AudioCommand {
     PlayChunk(Vec<u8>),
@@ -110,6 +110,7 @@ pub fn start_audio(writer: StdoutWriter) -> AudioHandle {
     let running = Arc::new(AtomicBool::new(true));
     let is_playing = Arc::new(AtomicBool::new(false));
     let flush_epoch = Arc::new(AtomicU64::new(0));
+    let queued_pcm_bytes = Arc::new(AtomicUsize::new(0));
 
     // Render thread (24kHz 16-bit Mono PCM -> WASAPI Render + 48kHz Reference to AEC3)
     {
@@ -117,6 +118,7 @@ pub fn start_audio(writer: StdoutWriter) -> AudioHandle {
         let running_render = running.clone();
         let playing_render = is_playing.clone();
         let epoch_render = flush_epoch.clone();
+        let queued_render = queued_pcm_bytes.clone();
         thread::Builder::new()
             .name("cristi-audio-render".to_string())
             .spawn(move || {
@@ -127,6 +129,7 @@ pub fn start_audio(writer: StdoutWriter) -> AudioHandle {
                     running_render,
                     playing_render,
                     epoch_render,
+                    queued_render,
                 );
             })
             .expect("Failed to spawn audio render thread");
@@ -182,6 +185,7 @@ fn render_supervisor(
     running: Arc<AtomicBool>,
     is_playing: Arc<AtomicBool>,
     flush_epoch: Arc<AtomicU64>,
+    queued_pcm_bytes: Arc<AtomicUsize>,
 ) {
     let _ = initialize_mta();
 
@@ -193,10 +197,12 @@ fn render_supervisor(
             &running,
             &is_playing,
             &flush_epoch,
+            &queued_pcm_bytes,
         ) {
+            let pending = queued_pcm_bytes.swap(0, Ordering::Relaxed);
             eprintln!(
-                "[cristi-native][audio-render] Device session ended ({}); retrying in 400ms...",
-                e
+                "[cristi-native][audio-render] Device session ended ({}; {} bytes PCM perdidos en cola); retrying in 400ms...",
+                e, pending
             );
             is_playing.store(false, Ordering::Relaxed);
             thread::sleep(Duration::from_millis(400));
@@ -211,6 +217,7 @@ fn render_session(
     running: &Arc<AtomicBool>,
     is_playing: &Arc<AtomicBool>,
     flush_epoch: &Arc<AtomicU64>,
+    queued_pcm_bytes: &Arc<AtomicUsize>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let enumerator = DeviceEnumerator::new()?;
     let device = get_preferred_device(&enumerator, Direction::Render)?;
@@ -253,12 +260,15 @@ fn render_session(
                 AudioCommand::PlayChunk(bytes) => {
                     if !bytes.is_empty() {
                         sample_queue.extend(&bytes);
+                        queued_pcm_bytes.store(sample_queue.len(), Ordering::Relaxed);
                         was_playing = true;
                         is_playing.store(true, Ordering::Relaxed);
                     }
                 }
                 AudioCommand::Flush => {
+                    let discarded = sample_queue.len();
                     sample_queue.clear();
+                    queued_pcm_bytes.store(0, Ordering::Relaxed);
                     ref_accum_48k.clear();
                     prev_sample = 0.0;
                     flush_epoch.fetch_add(1, Ordering::Relaxed);
@@ -266,6 +276,14 @@ fn render_session(
                     let _ = audio_client.reset_stream();
                     let _ = audio_client.start_stream();
                     is_playing.store(false, Ordering::Relaxed);
+                    if discarded > 0 {
+                        eprintln!(
+                            "[cristi-native][audio-render] Flush: {} bytes PCM ({:.0}ms) descartados de la cola WASAPI.",
+                            discarded,
+                            discarded as f64 / 48.0
+                        );
+                    }
+                    writer.send_status(&format!("AUDIO_FLUSHED:{}", discarded));
                     if was_playing {
                         was_playing = false;
                         writer.send_status("AUDIO_DRAINED");
@@ -292,6 +310,7 @@ fn render_session(
             for byte in out_bytes.iter_mut().take(aligned_avail) {
                 *byte = sample_queue.pop_front().unwrap_or(0);
             }
+            queued_pcm_bytes.store(sample_queue.len(), Ordering::Relaxed);
 
             if was_playing && sample_queue.is_empty() && aligned_avail == 0 {
                 was_playing = false;
@@ -673,6 +692,7 @@ fn winmm_capture_session(
     let mut tm_vad_max: f32 = 0.0;
     let mut tm_gain_sum: f32 = 0.0;
     let mut tm_windows: u32 = 0;
+    let mut batch_vad_max: f32 = 0.0;
     let mut prev_16k_sample = 0.0f32;
     let hdr_size = size_of::<WinMmWaveHdr>() as u32;
 
@@ -811,6 +831,7 @@ fn winmm_capture_session(
             tm_raw_peak_max = tm_raw_peak_max.max(raw_peak);
             tm_out_rms_max = tm_out_rms_max.max(out_rms);
             tm_vad_max = tm_vad_max.max(vad_prob);
+            batch_vad_max = batch_vad_max.max(vad_prob);
             tm_gain_sum += applied_gain;
 
             if tm_frames >= 500 {
@@ -851,11 +872,19 @@ fn winmm_capture_session(
                 }
 
                 if pcm16k_batch.len() >= 1280 {
+                    let vad_pct = (batch_vad_max.clamp(0.0, 1.0) * 100.0).round() as u8;
+                    let rms_u16 = out_rms.clamp(0.0, 65535.0).round() as u16;
+                    let mut meta = [0u8; 3];
+                    meta[0] = vad_pct;
+                    meta[1..3].copy_from_slice(&rms_u16.to_le_bytes());
+                    writer.send_packet(OUT_MIC_VAD, &meta);
                     writer.send_packet(OUT_MIC_CHUNK, &pcm16k_batch[..1280]);
                     pcm16k_batch.drain(0..1280);
+                    batch_vad_max = 0.0;
                 }
             } else {
                 pcm16k_batch.clear();
+                batch_vad_max = 0.0;
             }
         }
     }

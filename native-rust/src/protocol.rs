@@ -8,6 +8,7 @@ pub const MAGIC_BYTE_2: u8 = 0x55;
 pub const OUT_MIC_CHUNK: u8 = 0x01;
 pub const OUT_VIDEO_FRAME: u8 = 0x02;
 pub const OUT_STATUS: u8 = 0x03;
+pub const OUT_MIC_VAD: u8 = 0x04;
 
 // Inbound packet types (Node.js -> Rust)
 pub const IN_AUDIO_CHUNK: u8 = 0x01;

@@ -4,6 +4,7 @@ import fs from 'fs';
 import { logger } from '../logging/Logger.js';
 
 export type MicAudioCallback = (pcm16Chunk: Buffer) => void;
+export type MicVadCallback = (vadProb: number, rms: number) => void;
 export type VideoFrameCallback = (jpegBase64: string) => void;
 export type StatusCallback = (status: string) => void;
 
@@ -34,6 +35,7 @@ const MAGIC_BYTE_2 = 0x55;
 const OUT_MIC_CHUNK = 0x01;
 const OUT_VIDEO_FRAME = 0x02;
 const OUT_STATUS = 0x03;
+const OUT_MIC_VAD = 0x04;
 
 // Inbound from Node.js -> Rust
 const IN_AUDIO_CHUNK = 0x01;
@@ -50,6 +52,7 @@ export class NativeBridge {
   private binaryPath = path.resolve(process.cwd(), 'native-rust/target/release/cristi-native.exe');
   private process: ChildProcess | null = null;
   private onMicAudioCallback: MicAudioCallback | null = null;
+  private onMicVadCallback: MicVadCallback | null = null;
   private onVideoFrameCallback: VideoFrameCallback | null = null;
   private onStatusCallback: StatusCallback | null = null;
   private onRenderDeviceCallback: ((deviceName: string) => void) | null = null;
@@ -60,9 +63,16 @@ export class NativeBridge {
   private isReadyState = false;
   private videoMode: VideoSourceMode = 'off';
   private micChunkCount = 0;
+  private queuedBytesEstimate = 0;
+  private lastAudioSyncAt = 0;
+  private isAudioPlayingState = false;
 
   public setOnMicAudio(callback: MicAudioCallback): void {
     this.onMicAudioCallback = callback;
+  }
+
+  public setOnMicVad(callback: MicVadCallback): void {
+    this.onMicVadCallback = callback;
   }
 
   public setOnVideoFrame(callback: VideoFrameCallback): void {
@@ -155,7 +165,13 @@ export class NativeBridge {
           const payload = buffer.subarray(7, 7 + len);
           buffer = buffer.subarray(7 + len);
 
-          if (type === OUT_MIC_CHUNK) {
+          if (type === OUT_MIC_VAD) {
+            if (payload.length >= 3) {
+              const vadProb = payload[0] / 100;
+              const rms = payload.readUInt16LE(1);
+              this.onMicVadCallback?.(vadProb, rms);
+            }
+          } else if (type === OUT_MIC_CHUNK) {
             this.micChunkCount++;
             if (this.micChunkCount % 100 === 0) {
               logger.debug('AUDIO', `Transmitidos ${this.micChunkCount} paquetes de micrófono limpios (AEC3+RNNoise)`);
@@ -178,7 +194,21 @@ export class NativeBridge {
               logger.info('AUDIO', 'Subsistema nativo Rust READY.');
               resolve();
             } else if (status === 'AUDIO_DRAINED') {
+              this.queuedBytesEstimate = 0;
+              this.lastAudioSyncAt = Date.now();
+              this.isAudioPlayingState = false;
               this.onDrainedCallback?.();
+            } else if (status.startsWith('AUDIO_FLUSHED:')) {
+              const discarded = parseInt(status.slice('AUDIO_FLUSHED:'.length), 10) || 0;
+              this.queuedBytesEstimate = 0;
+              this.lastAudioSyncAt = Date.now();
+              this.isAudioPlayingState = false;
+              if (discarded > 0) {
+                logger.info(
+                  'AUDIO',
+                  `Cola WASAPI purgada por flush: ${discarded} bytes PCM (~${Math.round(discarded / 48)}ms) descartados.`
+                );
+              }
             } else if (status === 'OVERLAY_CLEARED') {
               this.onOverlayClearedCallback?.();
             } else if (status.startsWith('CAPTURE_ERROR:')) {
@@ -228,11 +258,43 @@ export class NativeBridge {
     this.process.stdin.write(packet);
   }
 
+  private syncQueuedEstimate(now: number = Date.now()): void {
+    if (this.lastAudioSyncAt > 0 && this.queuedBytesEstimate > 0) {
+      // 24kHz 16-bit mono = 48 bytes por ms
+      const playedBytes = Math.max(0, (now - this.lastAudioSyncAt) * 48);
+      this.queuedBytesEstimate = Math.max(0, this.queuedBytesEstimate - playedBytes);
+    }
+    this.lastAudioSyncAt = now;
+  }
+
+  public getPendingAudioInfo(now: number = Date.now()): {
+    pendingBytes: number;
+    pendingMs: number;
+    isPlaying: boolean;
+  } {
+    this.syncQueuedEstimate(now);
+    const pendingBytes = Math.round(this.queuedBytesEstimate);
+    return {
+      pendingBytes,
+      pendingMs: Math.round(pendingBytes / 48),
+      isPlaying: this.isAudioPlayingState || pendingBytes > 0,
+    };
+  }
+
   public sendAudioChunk(pcm24kChunk: Buffer): void {
+    const now = Date.now();
+    this.syncQueuedEstimate(now);
+    this.queuedBytesEstimate += pcm24kChunk.length;
+    this.isAudioPlayingState = true;
     this.sendPacket(IN_AUDIO_CHUNK, pcm24kChunk);
   }
 
   public flushPlayback(): void {
+    const info = this.getPendingAudioInfo();
+    logger.debug('AUDIO', `Enviando IN_FLUSH_PLAYBACK (estimado en cola: ${info.pendingBytes}B / ~${info.pendingMs}ms)`);
+    this.queuedBytesEstimate = 0;
+    this.lastAudioSyncAt = Date.now();
+    this.isAudioPlayingState = false;
     this.sendPacket(IN_FLUSH_PLAYBACK);
   }
 
